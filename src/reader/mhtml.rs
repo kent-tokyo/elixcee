@@ -1,6 +1,7 @@
 //! MHTML (`.mht`/`.mhtml`), Excel's "Single File Web Page": a MIME
 //! multipart message whose HTML parts hold one table per sheet.
 
+use super::source::Source;
 use super::*;
 
 /// The header fields of a message or part, and where its body starts.
@@ -122,9 +123,13 @@ fn worksheet_names(html: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn read_mhtml(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_mhtml(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = foreign::read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     // The message itself is ASCII; each part names its own encoding.
     let message = String::from_utf8_lossy(&bytes);
     let (fields, body) = headers(&message);
@@ -179,7 +184,7 @@ pub(super) fn read_mhtml(path: &str, options: &ReadOptions) -> Result<Vec<Workbo
     for (n, (cells, merges)) in tables.into_iter().enumerate() {
         let name = match names.get(n) {
             Some(name) if !name.is_empty() => name.clone(),
-            _ if single => foreign::sheet_name_from_path(path),
+            _ if single => source.sheet_name(),
             _ => format!("Sheet{}", n + 1),
         };
         validate_sheet_model_within(&name, cells.len(), merges.len(), &budget.limits)?;

@@ -10,6 +10,7 @@
 //!
 //! It replaced calamine for `.xlsb`, so this format needs no optional feature.
 
+use elixcee_types::Text;
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
@@ -17,6 +18,7 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 use super::ptg::{self, Dialect, FormulaContext, PTG_EXP, utf16};
+use super::source::Source;
 use super::{
     BudgetedRead, MergeRect, ReadBudget, ReadOptions, SheetCell, WorkbookSheet, num_to_cell,
     resolve_number_format, resolve_xlsx_target, validate_shared_strings_within,
@@ -58,11 +60,15 @@ const MAX_ROW: u32 = 1_048_575;
 const MAX_COL: u32 = 16_383;
 
 /// Reads every worksheet of the `.xlsb` package at `path`.
-pub(super) fn read_xlsb(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+/// Returns the sheets and whether the workbook uses the 1904 date system.
+pub(super) fn read_xlsb(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<(Vec<WorkbookSheet>, bool), String> {
+    let path = &source.to_string();
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("{path}: {e}"))?;
+    let mut archive = ZipArchive::new(source.open()?).map_err(|e| format!("{path}: {e}"))?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
 
     let rels_xml = zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.bin.rels", &budget)?;
@@ -144,7 +150,7 @@ pub(super) fn read_xlsb(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
             autofilter: None,
         });
     }
-    Ok(sheets)
+    Ok((sheets, workbook.date1904))
 }
 
 /// Whether the `.xlsb` workbook at `path` uses the 1904 date system
@@ -280,12 +286,46 @@ struct SheetBundle {
 
 #[derive(Default)]
 struct Workbook {
+    date1904: bool,
     sheets: Vec<SheetBundle>,
     /// Sheet qualifier (`Name` or `First:Last`, quoted as needed) for each
     /// `BrtExternSheet` entry, or `None` for one that names no local sheet.
     extern_sheets: Vec<Option<String>>,
     /// Defined names in record order: `PtgName` indexes this list (1-based).
     names: Vec<String>,
+}
+
+/// A `BrtBundleSh` record: state(4) tab id(4) relationship id, name.
+/// Excel 2007 Beta 2 wrote four more bytes before the relationship id
+/// (Apache POI's `Simple.xlsb`), so a record that does not parse as
+/// specified is read that way.
+fn bundle_sheet(body: &[u8]) -> Option<SheetBundle> {
+    let at = |rel_at: usize| {
+        let (rel_id, name_at) = if u32_at(body, rel_at)? == u32::MAX {
+            (None, rel_at + 4)
+        } else {
+            let (rel, end) = wide_str(body, rel_at)?;
+            (Some(rel), end)
+        };
+        let (name, end) = wide_str(body, name_at)?;
+        Some((
+            SheetBundle {
+                name,
+                state: u32_at(body, 0)?,
+                rel_id,
+            },
+            end,
+        ))
+    };
+    // The specified layout fills the record; the Beta 2 one read that way
+    // leaves bytes over or runs out of them.
+    match at(8) {
+        Some((bundle, end)) if end == body.len() => Some(bundle),
+        spec => match at(12) {
+            Some((bundle, end)) if end == body.len() => Some(bundle),
+            _ => spec.map(|(bundle, _)| bundle),
+        },
+    }
 }
 
 fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
@@ -296,21 +336,10 @@ fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
     let mut records = Records::new(bytes);
     while let Some((typ, body)) = records.next_record()? {
         match typ {
+            BRT_WB_PROP => workbook.date1904 = body.first().is_some_and(|flags| flags & 1 != 0),
             BRT_BUNDLE_SH => {
-                let state = u32_at(body, 0).ok_or_else(|| malformed("BrtBundleSh"))?;
-                let rel_len = u32_at(body, 8).ok_or_else(|| malformed("BrtBundleSh"))?;
-                let (rel_id, name_at) = if rel_len == u32::MAX {
-                    (None, 12)
-                } else {
-                    let (rel, end) = wide_str(body, 8).ok_or_else(|| malformed("BrtBundleSh"))?;
-                    (Some(rel), end)
-                };
-                let (name, _) = wide_str(body, name_at).ok_or_else(|| malformed("BrtBundleSh"))?;
-                workbook.sheets.push(SheetBundle {
-                    name,
-                    state,
-                    rel_id,
-                });
+                let bundle = bundle_sheet(body).ok_or_else(|| malformed("BrtBundleSh"))?;
+                workbook.sheets.push(bundle);
             }
             BRT_EXTERN_SHEET => {
                 let count = u32_at(body, 0).ok_or_else(|| malformed("BrtExternSheet"))? as usize;
@@ -439,22 +468,11 @@ fn parse_worksheet(
     let mut widened = Vec::new();
     let mut records = Records::new(bytes);
     while let Some((typ, body)) = records.next_record()? {
-        // BrtShortBlank..BrtShortIsst (record types 12 to 18, [MS-XLSB] 2.4) are BrtCellBlank..
-        // BrtCellIsst without the column: the cell is the one after the
-        // previous cell in the row. SheetJS writes most cells this way.
-        let (typ, body) = if (BRT_SHORT_BLANK..=BRT_SHORT_ISST).contains(&typ) {
-            let col = last_col.map_or(0, |c| c.saturating_add(1));
-            widened.clear();
-            widened.extend_from_slice(&col.to_le_bytes());
-            widened.extend_from_slice(body);
-            (typ - (BRT_SHORT_BLANK - BRT_CELL_BLANK), widened.as_slice())
-        } else {
-            (typ, body)
-        };
+        let (typ, body) = widen_short_cell(typ, body, last_col, &mut widened);
         if (BRT_CELL_BLANK..=BRT_FMLA_ERROR).contains(&typ) {
             last_col = u32_at(body, 0);
         }
-        let (value, formula_at) = match typ {
+        match typ {
             BRT_ROW_HDR => {
                 last_col = None;
                 row = u32_at(body, 0).ok_or_else(|| malformed("BrtRowHdr"))?;
@@ -463,35 +481,6 @@ fn parse_worksheet(
                 }
                 continue;
             }
-            BRT_CELL_RK => (rk_value(body).map(Some), None),
-            BRT_CELL_ERROR => (body.get(8).map(|&code| Some(error_cell(code))), None),
-            BRT_CELL_BOOL => (body.get(8).map(|&b| Some(SheetCell::Bool(b != 0))), None),
-            BRT_CELL_REAL => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), None),
-            BRT_CELL_ST => (
-                wide_str(body, 8).map(|(s, _)| Some(SheetCell::Str(s.into()))),
-                None,
-            ),
-            BRT_CELL_RSTRING => (
-                wide_str(body, 9).map(|(s, _)| Some(SheetCell::Str(s.into()))),
-                None,
-            ),
-            BRT_CELL_ISST => {
-                let index = u32_at(body, 8).ok_or_else(|| malformed("BrtCellIsst"))?;
-                let text = strings
-                    .get(index as usize)
-                    .ok_or_else(|| format!("xlsb: shared string index {index} is out of range"))?;
-                (Some(Some(SheetCell::Str(text.clone().into()))), None)
-            }
-            BRT_FMLA_STRING => match wide_str(body, 8) {
-                Some((s, end)) => (Some(Some(SheetCell::Str(s.into()))), Some(end + 2)),
-                None => (None, None),
-            },
-            BRT_FMLA_NUM => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), Some(18)),
-            BRT_FMLA_BOOL => (
-                body.get(8).map(|&b| Some(SheetCell::Bool(b != 0))),
-                Some(11),
-            ),
-            BRT_FMLA_ERROR => (body.get(8).map(|&code| Some(error_cell(code))), Some(11)),
             BRT_SHR_FMLA | BRT_ARR_FMLA => {
                 let at = if typ == BRT_ARR_FMLA { 17 } else { 16 };
                 if let (Some((first, last)), Some(rgce)) = (rfx(body, 0), formula_tokens(body, at))
@@ -511,7 +500,11 @@ fn parse_worksheet(
                 }
                 continue;
             }
-            _ => continue,
+            _ => {}
+        }
+        let text = |index: u32| strings.get(index as usize).map(|s| Text::from(s.clone()));
+        let Some((value, formula_at)) = cell_value(typ, body, text)? else {
+            continue;
         };
         let Some(value) = value else {
             return Err(format!("xlsb: malformed cell record 0x{typ:04X}"));
@@ -553,6 +546,67 @@ fn parse_worksheet(
         }
     }
     Ok(data)
+}
+
+/// `BrtShortBlank`..`BrtShortIsst` (record types 12 to 18, [MS-XLSB] 2.4) are
+/// `BrtCellBlank`..`BrtCellIsst` without the column: the cell is the one after
+/// the previous cell in the row. SheetJS writes most cells this way.
+fn widen_short_cell<'a>(
+    typ: u16,
+    body: &'a [u8],
+    last_col: Option<u32>,
+    widened: &'a mut Vec<u8>,
+) -> (u16, &'a [u8]) {
+    if !(BRT_SHORT_BLANK..=BRT_SHORT_ISST).contains(&typ) {
+        return (typ, body);
+    }
+    let col = last_col.map_or(0, |c| c.saturating_add(1));
+    widened.clear();
+    widened.extend_from_slice(&col.to_le_bytes());
+    widened.extend_from_slice(body);
+    (typ - (BRT_SHORT_BLANK - BRT_CELL_BLANK), widened.as_slice())
+}
+
+/// A cell record's value (`None` inside for a blank cell) and where its
+/// formula starts; `None` for a record that is not a cell. `shared` looks up
+/// a shared string.
+#[allow(clippy::type_complexity)]
+fn cell_value(
+    typ: u16,
+    body: &[u8],
+    shared: impl Fn(u32) -> Option<Text>,
+) -> Result<Option<(Option<Option<SheetCell>>, Option<usize>)>, String> {
+    Ok(Some(match typ {
+        BRT_CELL_RK => (rk_value(body).map(Some), None),
+        BRT_CELL_ERROR => (body.get(8).map(|&code| Some(error_cell(code))), None),
+        BRT_CELL_BOOL => (body.get(8).map(|&b| Some(SheetCell::Bool(b != 0))), None),
+        BRT_CELL_REAL => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), None),
+        BRT_CELL_ST => (
+            wide_str(body, 8).map(|(s, _)| Some(SheetCell::Str(s.into()))),
+            None,
+        ),
+        BRT_CELL_RSTRING => (
+            wide_str(body, 9).map(|(s, _)| Some(SheetCell::Str(s.into()))),
+            None,
+        ),
+        BRT_CELL_ISST => {
+            let index = u32_at(body, 8).ok_or_else(|| malformed("BrtCellIsst"))?;
+            let text = shared(index)
+                .ok_or_else(|| format!("xlsb: shared string index {index} is out of range"))?;
+            (Some(Some(SheetCell::Str(text))), None)
+        }
+        BRT_FMLA_STRING => match wide_str(body, 8) {
+            Some((s, end)) => (Some(Some(SheetCell::Str(s.into()))), Some(end + 2)),
+            None => (None, None),
+        },
+        BRT_FMLA_NUM => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), Some(18)),
+        BRT_FMLA_BOOL => (
+            body.get(8).map(|&b| Some(SheetCell::Bool(b != 0))),
+            Some(11),
+        ),
+        BRT_FMLA_ERROR => (body.get(8).map(|&code| Some(error_cell(code))), Some(11)),
+        _ => return Ok(None),
+    }))
 }
 
 /// An `RfX` range: rwFirst, rwLast, colFirst, colLast as 4-byte values.
@@ -600,6 +654,9 @@ pub(super) fn error_cell(code: u8) -> SheetCell {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(super) mod rows;
+
 #[cfg(test)]
 mod damaged_tests;
 
@@ -640,6 +697,27 @@ mod tests {
         assert!(!date1904_for_path(&path("date.xlsb")).unwrap());
         assert!(date1904_for_path(&path("date_1904.xlsb")).unwrap());
         assert!(crate::reader::xlsx_date1904_for_path(&path("date_1904.xlsb")).unwrap());
+    }
+
+    #[test]
+    fn a_beta_2_bundle_sheet_has_four_more_bytes() {
+        let wide = |s: &str| {
+            let mut out = (s.len() as u32).to_le_bytes().to_vec();
+            out.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+            out
+        };
+        for extra in [0, 4] {
+            let mut body = vec![0u8; 4 + extra];
+            body.extend(1u32.to_le_bytes());
+            body.extend(wide("rId1"));
+            body.extend(wide("Sheet1"));
+            let bundle = bundle_sheet(&body).unwrap();
+            assert_eq!(bundle.name, "Sheet1", "extra {extra}");
+            assert_eq!(bundle.rel_id.as_deref(), Some("rId1"));
+            for cut in 0..body.len() {
+                let _ = bundle_sheet(&body[..cut]);
+            }
+        }
     }
 
     #[test]

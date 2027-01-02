@@ -5,6 +5,7 @@
 //! per table, named after the heading above it. Values keep their JSON types;
 //! Markdown text is typed as CSV is.
 
+use super::source::Source;
 use super::*;
 
 /// Nesting a document may have.
@@ -315,9 +316,9 @@ fn rows(items: Vec<Json>, budget: &ReadBudget) -> Result<Grid, String> {
     Ok(grid)
 }
 
-fn read_utf8(path: &str, budget: &mut ReadBudget) -> Result<String, String> {
-    let bytes = foreign::read_all(path, budget)?;
-    foreign::decode_text(path, &bytes, None)
+fn read_utf8(source: &Source<'_>, budget: &mut ReadBudget) -> Result<String, String> {
+    let bytes = source.read_all(budget)?;
+    foreign::decode_text(&source.to_string(), &bytes, None)
 }
 
 /// The most values a JSON document may hold: its cells and their rows.
@@ -326,7 +327,7 @@ fn value_limit(budget: &ReadBudget) -> usize {
 }
 
 fn finish(
-    path: &str,
+    path: &Source<'_>,
     grids: Vec<(Option<String>, Grid)>,
     budget: &ReadBudget,
 ) -> Result<Vec<WorkbookSheet>, String> {
@@ -337,7 +338,7 @@ fn finish(
     for (n, (name, grid)) in grids.into_iter().enumerate() {
         let wanted = match name {
             Some(name) if !name.trim().is_empty() => name,
-            _ if single => foreign::sheet_name_from_path(path),
+            _ if single => path.sheet_name(),
             _ => format!("Sheet{}", n + 1),
         };
         let name = numbers::sheet_name(&wanted, &mut used);
@@ -352,7 +353,10 @@ fn finish(
     Ok(sheets)
 }
 
-pub(super) fn read_json(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_json(
+    path: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
     let text = read_utf8(path, &mut budget)?;
     let document = Parser::document(&text, value_limit(&budget))
@@ -378,7 +382,7 @@ pub(super) fn read_json(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
 }
 
 pub(super) fn read_json_lines(
-    path: &str,
+    path: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
@@ -470,7 +474,7 @@ fn is_delimiter_row(line: &str) -> bool {
 }
 
 pub(super) fn read_markdown(
-    path: &str,
+    path: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;

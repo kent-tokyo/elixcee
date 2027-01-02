@@ -2,10 +2,12 @@
 
 use super::*;
 
-pub(super) fn read_ods(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_ods(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     ReadBudget::new(options)?.check()?;
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(source.open()?).map_err(|e| e.to_string())?;
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     // `content.xml` is the whole workbook, so it is checked against the XML

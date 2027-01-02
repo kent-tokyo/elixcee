@@ -53,6 +53,7 @@ mod options;
 mod raw_zip;
 mod rich_styles;
 mod sheet;
+mod source;
 mod styles;
 mod tables;
 mod tables_text;
@@ -70,6 +71,7 @@ pub use options::*;
 pub(crate) use raw_zip::*;
 pub(crate) use rich_styles::*;
 pub(crate) use sheet::*;
+pub(crate) use source::Source;
 pub use styles::*;
 pub use tables::*;
 pub use workbook::*;
@@ -102,68 +104,174 @@ pub fn read_workbook_with_options(
     path: &str,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
+    Ok(read_named_path(path, options)?.0)
+}
+
+/// [`read_workbook_with_options`] plus whether the workbook uses the 1904
+/// date system.
+pub(crate) fn read_named_path(
+    path: &str,
+    options: &ReadOptions,
+) -> Result<(Vec<WorkbookSheet>, bool), String> {
     ReadBudget::new(options)?.check()?;
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|value| value.to_str());
+    let source = Source::path(path);
     let is = |known: &[&str]| {
-        extension.is_some_and(|value| known.iter().any(|k| value.eq_ignore_ascii_case(k)))
+        source
+            .extension()
+            .is_some_and(|value| known.iter().any(|k| value.eq_ignore_ascii_case(k)))
     };
-    let ooxml = is(&OOXML_EXTENSIONS);
-    let ods = is(&ODS_EXTENSIONS);
-    let delimited = is(&DELIMITED_EXTENSIONS);
-    // Table formats are read by their name: a `.dbf` has no text to judge.
-    if is(&["json"]) {
-        return json_markdown::read_json(path, options);
-    }
-    if is(&["jsonl", "ndjson"]) {
-        return json_markdown::read_json_lines(path, options);
-    }
-    if is(&["md", "markdown"]) {
-        return json_markdown::read_markdown(path, options);
-    }
-    if is(&["dbf"]) {
-        return tables_text::read_dbf(path, options);
-    }
-    if is(&["slk"]) {
-        return tables_text::read_slk(path, options);
-    }
-    if is(&["dif"]) {
-        return tables_text::read_dif(path, options);
-    }
-    if !ooxml
-        && !ods
-        && !delimited
+    if !is(&OOXML_EXTENSIONS)
+        && !is(&ODS_EXTENSIONS)
+        && !is(&DELIMITED_EXTENSIONS)
+        && !is(&TABLE_EXTENSIONS)
         && !is(&["numbers"])
         && !is(&SNIFFED_EXTENSIONS)
         && !is(&BINARY_EXTENSIONS)
     {
         return Err(unsupported_input_extension());
     }
+    read_source(&source, options, None)
+}
+
+/// Read `source`, whatever its extension. The content decides the format,
+/// except for the table formats, which only their names identify.
+fn read_source(
+    source: &Source<'_>,
+    options: &ReadOptions,
+    xls_code_page: Option<u16>,
+) -> Result<(Vec<WorkbookSheet>, bool), String> {
+    ReadBudget::new(options)?.check()?;
+    let is = |known: &[&str]| {
+        source
+            .extension()
+            .is_some_and(|value| known.iter().any(|k| value.eq_ignore_ascii_case(k)))
+    };
+    let plain = |sheets: Result<Vec<WorkbookSheet>, String>| sheets.map(|s| (s, false));
+    // Table formats are read by their name: a `.dbf` has no text to judge.
+    if is(&["json"]) {
+        return plain(json_markdown::read_json(source, options));
+    }
+    if is(&["jsonl", "ndjson"]) {
+        return plain(json_markdown::read_json_lines(source, options));
+    }
+    if is(&["md", "markdown"]) {
+        return plain(json_markdown::read_markdown(source, options));
+    }
+    if is(&["dbf"]) {
+        return plain(tables_text::read_dbf(source, options));
+    }
+    if is(&["slk"]) {
+        return plain(tables_text::read_slk(source, options));
+    }
+    if is(&["dif"]) {
+        return plain(tables_text::read_dif(source, options));
+    }
+    let ooxml = is(&OOXML_EXTENSIONS);
+    let ods = is(&ODS_EXTENSIONS);
     // An OOXML or OpenDocument package that is a ZIP file is read as named,
     // without opening it twice; anything else is judged by its content.
-    let format = if (ooxml || ods) && foreign::starts_like_zip(path)? {
+    let format = if (ooxml || ods) && foreign::starts_like_zip(source)? {
         if ods {
             foreign::SourceFormat::Ods
         } else {
             foreign::SourceFormat::Xlsx
         }
     } else {
-        foreign::detect(path)?
+        foreign::detect(source)?
     };
     match format {
-        foreign::SourceFormat::Xlsx => read_xlsx(path, options),
-        foreign::SourceFormat::Ods => read_ods(path, options),
-        foreign::SourceFormat::FlatOds => read_flat_ods(path, options),
-        foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
-        foreign::SourceFormat::Xls => xls::read_xls(path, options),
-        foreign::SourceFormat::Numbers => numbers::read_numbers(path, options),
-        foreign::SourceFormat::Mhtml => mhtml::read_mhtml(path, options),
-        foreign::SourceFormat::Gnumeric => gnumeric::read_gnumeric(path, options),
-        foreign::SourceFormat::Html => foreign::read_html(path, options),
-        foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
-        foreign::SourceFormat::Text if delimited => foreign::read_delimited(path, options),
-        foreign::SourceFormat::Text => foreign::read_text(path, options),
+        foreign::SourceFormat::Xlsx => read_xlsx(source, options),
+        foreign::SourceFormat::Ods => plain(read_ods(source, options)),
+        foreign::SourceFormat::FlatOds => plain(read_flat_ods(source, options)),
+        foreign::SourceFormat::Xlsb => xlsb::read_xlsb(source, options),
+        foreign::SourceFormat::Xls => xls::read_xls(source, options, xls_code_page),
+        foreign::SourceFormat::Numbers => plain(numbers::read_numbers(source, options)),
+        foreign::SourceFormat::Mhtml => plain(mhtml::read_mhtml(source, options)),
+        foreign::SourceFormat::Gnumeric => plain(gnumeric::read_gnumeric(source, options)),
+        foreign::SourceFormat::Html => plain(foreign::read_html(source, options)),
+        foreign::SourceFormat::SpreadsheetMl => plain(foreign::read_spreadsheetml(source, options)),
+        foreign::SourceFormat::Text if is(&DELIMITED_EXTENSIONS) => {
+            plain(foreign::read_delimited(source, options))
+        }
+        foreign::SourceFormat::Text => plain(foreign::read_text(source, options)),
+    }
+}
+
+/// A workbook read by [`WorkbookReader`].
+#[non_exhaustive]
+pub struct WorkbookData {
+    pub sheets: Vec<WorkbookSheet>,
+    /// The workbook uses the 1904 date system: its date serials count days
+    /// from 1904-01-01.
+    pub date1904: bool,
+}
+
+/// Reads any workbook [`read_workbook`] supports from a path of any name or
+/// from memory, judging the format by its content.
+///
+/// The formats only a name identifies (`.json`, `.jsonl`, `.ndjson`, `.md`,
+/// `.markdown`, `.dbf`, `.slk`, `.dif`) are read when [`Self::read_path`]
+/// is given such a name.
+///
+/// ```no_run
+/// use elixcee::reader::WorkbookReader;
+/// let bytes = std::fs::read("book.xls").unwrap();
+/// let book = WorkbookReader::new().xls_code_page(932).read_bytes(&bytes).unwrap();
+/// println!("{} sheets, date1904: {}", book.sheets.len(), book.date1904);
+/// ```
+#[derive(Clone, Default)]
+pub struct WorkbookReader {
+    options: ReadOptions,
+    xls_code_page: Option<u16>,
+}
+
+impl WorkbookReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resource limits and cancellation.
+    pub fn options(mut self, options: ReadOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Decode the 8-bit text of an Excel 5.0/95 `.xls` in this Windows code
+    /// page (932 for Shift_JIS), whatever its `CODEPAGE` record says or when
+    /// it has none. Excel 97 and later store Unicode and are not affected.
+    pub fn xls_code_page(mut self, code_page: u16) -> Self {
+        self.xls_code_page = Some(code_page);
+        self
+    }
+
+    /// Read the file at `path`, which need not be UTF-8.
+    pub fn read_path(&self, path: impl AsRef<std::path::Path>) -> Result<WorkbookData, String> {
+        self.read(&Source::path(&path))
+    }
+
+    /// Read a workbook held in memory.
+    pub fn read_bytes(&self, bytes: &[u8]) -> Result<WorkbookData, String> {
+        self.read(&Source::Bytes(bytes))
+    }
+
+    /// Read a workbook from `reader`, from its current position to its end.
+    pub fn read_from(&self, reader: impl Read + Seek) -> Result<WorkbookData, String> {
+        self.options.validate()?;
+        let max = self.options.limits.max_zip_total_bytes;
+        let mut bytes = Vec::new();
+        reader
+            .take(max.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > max {
+            return Err(format!("the workbook data is too large (maximum is {max})"));
+        }
+        self.read_bytes(&bytes)
+    }
+
+    fn read(&self, source: &Source<'_>) -> Result<WorkbookData, String> {
+        let (sheets, date1904) = read_source(source, &self.options, self.xls_code_page)?;
+        Ok(WorkbookData { sheets, date1904 })
     }
 }
 
@@ -203,7 +311,7 @@ pub(crate) fn has_ooxml_extension(path: &str) -> bool {
 /// OpenDocument, text, HTML and XML workbooks, including ones saved under an
 /// `.xlsx` name).
 pub(crate) fn lacks_ooxml_parts(path: &str) -> bool {
-    !has_ooxml_extension(path) || !foreign::starts_like_zip(path).unwrap_or(true)
+    !has_ooxml_extension(path) || !foreign::starts_like_zip(&Source::path(path)).unwrap_or(true)
 }
 
 /// `.xls`, `.xlsb`, `.xlt` and `.xla`: binary workbooks read by
@@ -225,9 +333,10 @@ pub(crate) fn unsupported_input_extension() -> String {
         .to_string()
 }
 
-fn read_flat_ods(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+fn read_flat_ods(source: &Source<'_>, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    let path = &source.to_string();
     let mut budget = ReadBudget::new(options)?;
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let size = source.len()?;
     if size > budget.limits.max_zip_entry_bytes {
         return Err(format!(
             "{path} is too large ({size} bytes; maximum is {})",
@@ -235,8 +344,7 @@ fn read_flat_ods(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>
         ));
     }
     budget.charge(size, path)?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let xml = decode_xml_part(bytes)?;
+    let xml = decode_xml_part(source.read()?.into_owned())?;
     let validator = XmlBudgetValidator::within(path, &xml, &budget.limits)?;
     budget.check()?;
     ods_parse_validating(&xml, budget.limits.max_sheet_cells, Some(validator))

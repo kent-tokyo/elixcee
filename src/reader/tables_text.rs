@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use super::foreign::{decode_text, plain_sheet, read_all, sheet_name_from_path};
+use super::foreign::{decode_text, plain_sheet};
+use super::source::Source;
 use super::{ReadBudget, ReadOptions, SheetCell, WorkbookSheet, num_to_cell};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -43,13 +44,8 @@ impl Grid {
         Ok(())
     }
 
-    fn into_sheets(self, path: &str) -> Vec<WorkbookSheet> {
-        let mut sheet = plain_sheet(
-            sheet_name_from_path(path),
-            self.cells,
-            Vec::new(),
-            self.formats,
-        );
+    fn into_sheets(self, source: &Source<'_>) -> Vec<WorkbookSheet> {
+        let mut sheet = plain_sheet(source.sheet_name(), self.cells, Vec::new(), self.formats);
         sheet.formulas = self.formulas;
         vec![sheet]
     }
@@ -84,9 +80,13 @@ fn dbf_encoding(language: u8) -> Option<&'static str> {
     })
 }
 
-pub(super) fn read_dbf(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_dbf(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let invalid = || format!("{path} is not a dBASE (.dbf) table");
     let header = bytes.get(..32).ok_or_else(invalid)?;
     let version = header[0];
@@ -166,7 +166,7 @@ pub(super) fn read_dbf(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
             }
         }
     }
-    Ok(grid.into_sheets(path))
+    Ok(grid.into_sheets(source))
 }
 
 type DbfValue = Option<(SheetCell, Option<&'static str>)>;
@@ -357,9 +357,13 @@ fn r1c1_to_a1(formula: &str, row: u32, col: u32) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn read_slk(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_slk(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let text = decode_text(path, &bytes, Some("windows-1252"))?;
     if !text.starts_with("ID;") {
         return Err(format!("{path} is not a SYLK (.slk) file"));
@@ -439,14 +443,18 @@ pub(super) fn read_slk(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
             grid.formats.insert(position, code.clone());
         }
     }
-    Ok(grid.into_sheets(path))
+    Ok(grid.into_sheets(source))
 }
 
 // ── DIF ──────────────────────────────────────────────────────────────────────
 
-pub(super) fn read_dif(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(super) fn read_dif(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let text = decode_text(path, &bytes, Some("windows-1252"))?;
     let invalid = || format!("{path} is not a Data Interchange Format (.dif) file");
     let mut lines = text.lines();
@@ -511,7 +519,7 @@ pub(super) fn read_dif(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
             grid.set(row, col, cell)?;
         }
     }
-    Ok(grid.into_sheets(path))
+    Ok(grid.into_sheets(source))
 }
 
 #[cfg(test)]
@@ -558,7 +566,7 @@ mod tests {
     #[test]
     fn dbf_fields_and_deleted_records() {
         let path = write("t.dbf", &dbf());
-        let sheet = &read_dbf(&path, &ReadOptions::default()).unwrap()[0];
+        let sheet = &read_dbf(&Source::path(&path), &ReadOptions::default()).unwrap()[0];
         assert_eq!(sheet.cells[&(1, 4)], SheetCell::Str("DAY".into()));
         assert_eq!(sheet.cells[&(2, 1)], SheetCell::Str("apple".into()));
         assert_eq!(sheet.cells[&(2, 2)], SheetCell::Integer(12));
@@ -576,7 +584,7 @@ mod tests {
             "t.slk",
             b"ID;PWXL;N;E\nP;PGeneral\nP;Pyyyy\\-mm\\-dd\nF;P1;X3;Y1\nC;X1;Y1;K2\nC;X2;K\"a;;b\"\nC;X3;K46024\nC;X1;Y2;K4;ERC*2\nC;X2;K4;ER[-1]C[-1]+R1C1\nC;X3;K0;ESUM(C1)\nE\n",
         );
-        let sheet = &read_slk(&path, &ReadOptions::default()).unwrap()[0];
+        let sheet = &read_slk(&Source::path(&path), &ReadOptions::default()).unwrap()[0];
         assert_eq!(sheet.cells[&(1, 1)], SheetCell::Integer(2));
         assert_eq!(sheet.cells[&(1, 2)], SheetCell::Str("a;b".into()));
         assert_eq!(sheet.cell_number_formats[&(1, 3)], "yyyy-mm-dd");
@@ -606,7 +614,7 @@ mod tests {
             "t.dif",
             b"TABLE\r\n0,1\r\n\"x\"\r\nDATA\r\n0,0\r\n\"\"\r\n-1,0\r\nBOT\r\n1,0\r\n\"a\"\r\n0,2.5\r\nV\r\n-1,0\r\nBOT\r\n0,1\r\nTRUE\r\n0,0\r\nNA\r\n-1,0\r\nEOD\r\n",
         );
-        let sheet = &read_dif(&path, &ReadOptions::default()).unwrap()[0];
+        let sheet = &read_dif(&Source::path(&path), &ReadOptions::default()).unwrap()[0];
         assert_eq!(sheet.cells[&(1, 1)], SheetCell::Str("a".into()));
         assert_eq!(sheet.cells[&(1, 2)], SheetCell::Float(2.5));
         assert_eq!(sheet.cells[&(2, 1)], SheetCell::Bool(true));
@@ -623,25 +631,25 @@ mod tests {
         let mut bytes = dbf();
         for cut in [0, 10, 33, 100, bytes.len() - 3] {
             let path = write("cut.dbf", &bytes[..cut]);
-            let _ = read_dbf(&path, &options);
+            let _ = read_dbf(&Source::path(&path), &options);
             std::fs::remove_file(path).unwrap();
         }
         for at in 0..bytes.len() {
             let old = bytes[at];
             bytes[at] = 0xFF;
             let path = write("flip.dbf", &bytes);
-            let _ = read_dbf(&path, &options);
+            let _ = read_dbf(&Source::path(&path), &options);
             std::fs::remove_file(path).unwrap();
             bytes[at] = old;
         }
         for text in ["", "ID;\nC;X99999999;Y1;K1\n", "ID;\nC;X;K\nC;K\"\n"] {
             let path = write("bad.slk", text.as_bytes());
-            let _ = read_slk(&path, &options);
+            let _ = read_slk(&Source::path(&path), &options);
             std::fs::remove_file(path).unwrap();
         }
         for text in ["TABLE\n", "TABLE\nDATA\n0,0\n\"\"\n0,1\nV\n", "x"] {
             let path = write("bad.dif", text.as_bytes());
-            assert!(read_dif(&path, &options).is_err());
+            assert!(read_dif(&Source::path(&path), &options).is_err());
             std::fs::remove_file(path).unwrap();
         }
     }

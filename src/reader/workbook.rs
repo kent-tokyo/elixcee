@@ -95,17 +95,18 @@ pub(crate) fn resolve_xlsx_target(target: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-pub(super) fn read_xlsx(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+/// Returns the sheets and whether the workbook uses the 1904 date system.
+pub(super) fn read_xlsx(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<(Vec<WorkbookSheet>, bool), String> {
     ReadBudget::new(options)?.check()?;
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let archive = ZipArchive::new(source.open()?).map_err(|e| e.to_string())?;
     // Path-based read_workbook doesn't expose formulas/!ref/style ids (see BufferSheet's
     // doc comment) — discard that half here rather than changing WorkbookSheet itself.
-    Ok(read_workbook_from_archive(archive, options)?
-        .sheets
-        .into_iter()
-        .map(|bs| bs.sheet)
-        .collect())
+    let workbook = read_workbook_from_archive(archive, options)?;
+    let sheets = workbook.sheets.into_iter().map(|bs| bs.sheet).collect();
+    Ok((sheets, workbook.date1904))
 }
 
 /// The body of the XLSX reader, generalized over any `R: Read + Seek` archive source
@@ -324,10 +325,10 @@ pub(crate) fn read_workbook_for_vm(
     options: &ReadOptions,
 ) -> Result<VmWorkbook, String> {
     ReadBudget::new(options)?.check()?;
-    if !has_ooxml_extension(path) || !foreign::starts_like_zip(path)? {
+    if !has_ooxml_extension(path) || !foreign::starts_like_zip(&Source::path(path))? {
         // Any other format, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
-        let sheets = read_workbook_with_options(path, options)?;
+        let (sheets, date1904) = read_named_path(path, options)?;
         let binary = is_binary_path(path);
         let defined_names = if binary {
             binary_defined_names(path)?
@@ -336,7 +337,7 @@ pub(crate) fn read_workbook_for_vm(
         };
         return Ok(VmWorkbook {
             sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
-            date1904: binary && xlsx_date1904_for_path(path)?,
+            date1904,
             defined_names,
             sheet_shells: SheetShells::new(),
             sheet_outlines: Vec::new(),
@@ -775,7 +776,11 @@ pub(super) fn xlsx_workbook_date1904(xml: &str) -> bool {
 /// loaded workbook has to be recalculated to have any.
 #[doc(hidden)]
 pub fn lacks_cached_values(path: &str) -> bool {
-    lacks_ooxml_parts(path) && matches!(foreign::detect(path), Ok(foreign::SourceFormat::Gnumeric))
+    lacks_ooxml_parts(path)
+        && matches!(
+            foreign::detect(&Source::path(path)),
+            Ok(foreign::SourceFormat::Gnumeric)
+        )
 }
 
 /// Read the workbook-level date system without exposing the internal XML
@@ -786,7 +791,7 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
         return Ok(false);
     }
     if lacks_ooxml_parts(path) {
-        return match foreign::detect(path)? {
+        return match foreign::detect(&Source::path(path))? {
             foreign::SourceFormat::Xlsb => xlsb::date1904_for_path(path),
             foreign::SourceFormat::Xls => xls::date1904_for_path(path),
             _ => Ok(false),
@@ -944,7 +949,7 @@ pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, S
     if super::has_table_extension(path) {
         return Ok(Vec::new());
     }
-    match foreign::detect(path)? {
+    match foreign::detect(&Source::path(path))? {
         foreign::SourceFormat::Xls => xls::defined_names_for_path(path),
         _ => Ok(Vec::new()),
     }

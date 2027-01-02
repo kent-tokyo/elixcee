@@ -9,6 +9,7 @@
 
 use std::io::{Cursor, Read, Seek};
 
+use super::source::Source;
 use super::*;
 
 const DOCUMENT: u32 = 1;
@@ -530,12 +531,13 @@ pub(super) fn sheet_name(wanted: &str, used: &mut Vec<String>) -> String {
 }
 
 pub(super) fn read_numbers(
-    path: &str,
+    source: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
-    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let path = &source.to_string();
+    let file = source.open().map_err(|e| format!("{path}: {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("{path} is not a Numbers document: {e}"))?;
     let mut objects = Objects::default();
