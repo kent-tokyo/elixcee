@@ -25,19 +25,19 @@ proposal: dates and the open choices are the maintainer's.
 
 ## What changes for existing macros
 
-Of 709 scenarios recorded in Excel, 139 give a different result from Excel with
+Of 999 scenarios recorded in Excel, 270 give a different result from Excel with
 the 1.x defaults and the same result in compatible mode. These are the results
 that change in 2.0:
 
 | Cause | Scenarios | What to do |
 |---|---:|---|
-| Text written to a cell is kept as text; Excel reads it as a number, date or boolean | 108 | To keep text such as `"007"`, set `NumberFormat = "@"` first |
-| `TypeName` of integer expressions and of `Date` variables | 13 | Do not branch on `"Long"` where `Integer` can occur |
-| A formula assigned through `.Value` is kept as text | 5 | Nothing, unless the literal `=` text is wanted |
+| Text written to a cell is kept as text; Excel reads it as a number, date, boolean or error | 232 | To keep text such as `"007"`, set `NumberFormat = "@"` first |
+| `TypeName` of integer expressions and of `Date` variables | 15 | Do not branch on `"Long"` where `Integer` can occur |
+| A formula assigned through `.Value` is kept as text | 7 | Nothing, unless the literal `=` text is wanted |
 | A new workbook's sheet is `sheet1`, not `Sheet1` | 3 | Compare names with `StrComp(..., vbTextCompare)` |
 | Reading or writing a missing sheet or invalid address does not raise | 3 | Handle error 9 and 1004 |
 | `Single` and `Currency` values keep extra digits | 2 | Round explicitly if the old digits matter |
-| Other: binary string comparison without `Option Compare`, unassigned variables, `VarType` | 5 | Add `Option Compare Text` or use `StrComp` |
+| Other: binary string comparison without `Option Compare`, unassigned variables, `VarType` | 8 | Add `Option Compare Text` or use `StrComp` |
 
 To see the differences for one macro, run it both ways:
 

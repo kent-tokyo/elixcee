@@ -14,7 +14,39 @@ impl Parser {
     // are just three more copies of that shape at looser precedence, and
     // Mod/\ two more copies slotted between (+ -) and (* /).
     pub(super) fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.nested(Self::parse_xor)
+        self.nested(Self::parse_imp)
+    }
+
+    // `a Imp b` is `(Not a) Or b` and `a Eqv b` is `Not (a Xor b)`, Null
+    // included, so neither needs an operator of its own.
+    pub(super) fn parse_imp(&mut self) -> Result<Expr, String> {
+        let mut lhs = self.parse_eqv()?;
+        while self.is_ident("imp") {
+            self.advance();
+            self.count_operator()?;
+            let rhs = self.parse_eqv()?;
+            lhs = Expr::BinOp {
+                op: VbaBinOp::Or,
+                lhs: Box::new(Expr::UnaryNot(Box::new(lhs))),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    pub(super) fn parse_eqv(&mut self) -> Result<Expr, String> {
+        let mut lhs = self.parse_xor()?;
+        while self.is_ident("eqv") {
+            self.advance();
+            self.count_operator()?;
+            let rhs = self.parse_xor()?;
+            lhs = Expr::UnaryNot(Box::new(Expr::BinOp {
+                op: VbaBinOp::Xor,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            }));
+        }
+        Ok(lhs)
     }
 
     pub(super) fn parse_xor(&mut self) -> Result<Expr, String> {

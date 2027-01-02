@@ -17,6 +17,8 @@ validation, raw samples, and limitations. The current source may be newer.
 | How does it compare inside pandas? | [pandas](../pandas.md#speed) | 1.11.0 |
 | How does the MCP server compare? | [elixcee-mcp and excel-mcp-server](../mcp-comparison.md) | elixcee-mcp 0.1.15 |
 
+[main after 1.12.0](main-1.12.0-2027-01-03.md) was checked against 1.11.0 for regressions.
+
 The other reports below are kept as history. Large-workbook reads, writes and
 edits have been reworked since 1.0.18, so older elixcee times do not describe
 current versions.

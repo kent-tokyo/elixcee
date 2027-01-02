@@ -15,18 +15,39 @@ HERE = Path(__file__).resolve().parent
 CASES = HERE / "vba" / "business-cases.json"
 CASES_2 = HERE / "vba" / "business-cases-2.json"
 CASES_3 = HERE / "vba" / "business-cases-3.json"
+CASES_4 = HERE / "vba" / "business-cases-4.json"
 RESULTS = HERE / "results" / "vba-business-2026-12-28.jsonl"
 RESULTS_2 = HERE / "results" / "vba-business-2-2027-01-01.jsonl"
 RESULTS_3 = HERE / "results" / "vba-business-3-2027-01-02.jsonl"
+RESULTS_4 = HERE / "results" / "vba-business-4-2027-01-03.jsonl"
 # Not recorded: `cdec` does not compile in Excel for Mac, and `gen_add_sheet`
 # counts the sheets of the runner's own host workbook. `b3_num2_02` was recorded
 # by nobody: Excel stopped at a compile error.
-EXPECTED_CASES = 179 + 243 + 287
+EXPECTED_CASES = 179 + 243 + 287 + 290
 
 # Differ in both modes.
 KNOWN = {
     "sum_dictionary": "Excel for Mac has no Scripting.Dictionary (error 429)",
     "sum_dictionary_textcompare": "Excel for Mac has no Scripting.Dictionary (error 429)",
+}
+# The same in business-cases-4.json, recorded in ja-JP.
+KNOWN |= {
+    "b4_str_06": "Excel for Mac returns '___' for accented text in a case's source",
+    "b4_num_09": "CSng keeps double precision",
+    "b4_types_01": "a small integer literal in a Variant is a Long",
+    "b4_types_02": "fixed-length strings are not implemented",
+    "b4_range_07": "Range.FormulaR1C1 reads back A1 style",
+    "b4_range_24": "Excel raises 1004 from Subtotal on the filtered range; elixcee returns the sum",
+    "b4_range_25": "a name made by Range.Name is not seen by this formula",
+    "b4_range_30": "Union is not implemented as a writable range",
+    "b4_wf_016": "Excel for Mac answers #NAME? for this function",
+    "b4_wf_017": "Excel for Mac answers #NAME? for this function",
+    "b4_wf_067": "an array result in a single cell shows nothing",
+    "b4_wf_068": "Excel formats the result cell as currency, so .Value returns four decimals",
+    "b4_wf_069": "Excel formats the result cell as currency, so .Value returns four decimals",
+    "b4_wf_070": "Excel formats the result cell as currency, so .Value returns four decimals",
+    "b4_wf_071": "Excel formats the result cell as currency, so .Value returns four decimals",
+    "b4_assign_09": "the ja-JP currency display of typed dollars",
 }
 # Differ only with the defaults, which stay as they are until 2.0.
 DEFAULT_ONLY = {
@@ -192,6 +213,141 @@ DEFAULT_ONLY |= {
     "b3_cellf_19": "differs from Excel with the 1.x defaults",
 }
 
+# The same in business-cases-4.json.
+DEFAULT_ONLY |= {
+    "b4_str_00": "differs from Excel with the 1.x defaults",
+    "b4_str_07": "differs from Excel with the 1.x defaults",
+    "b4_str_08": "differs from Excel with the 1.x defaults",
+    "b4_str_09": "differs from Excel with the 1.x defaults",
+    "b4_str_10": "differs from Excel with the 1.x defaults",
+    "b4_str_11": "differs from Excel with the 1.x defaults",
+    "b4_str_14": "differs from Excel with the 1.x defaults",
+    "b4_str_15": "differs from Excel with the 1.x defaults",
+    "b4_str_16": "differs from Excel with the 1.x defaults",
+    "b4_str_20": "differs from Excel with the 1.x defaults",
+    "b4_str_21": "differs from Excel with the 1.x defaults",
+    "b4_str_22": "differs from Excel with the 1.x defaults",
+    "b4_str_23": "differs from Excel with the 1.x defaults",
+    "b4_num_11": "differs from Excel with the 1.x defaults",
+    "b4_num_12": "differs from Excel with the 1.x defaults",
+    "b4_date_08": "differs from Excel with the 1.x defaults",
+    "b4_date_11": "differs from Excel with the 1.x defaults",
+    "b4_err_11": "differs from Excel with the 1.x defaults",
+    "b4_range_05": "differs from Excel with the 1.x defaults",
+    "b4_range_06": "differs from Excel with the 1.x defaults",
+    "b4_range_08": "differs from Excel with the 1.x defaults",
+    "b4_invoice_0": "differs from Excel with the 1.x defaults",
+    "b4_invoice_1": "differs from Excel with the 1.x defaults",
+    "b4_invoice_2": "differs from Excel with the 1.x defaults",
+    "b4_invoice_3": "differs from Excel with the 1.x defaults",
+    "b4_invoice_4": "differs from Excel with the 1.x defaults",
+    "b4_csv_0": "differs from Excel with the 1.x defaults",
+    "b4_csv_1": "differs from Excel with the 1.x defaults",
+    "b4_csv_2": "differs from Excel with the 1.x defaults",
+    "b4_wf_000": "differs from Excel with the 1.x defaults",
+    "b4_wf_001": "differs from Excel with the 1.x defaults",
+    "b4_wf_002": "differs from Excel with the 1.x defaults",
+    "b4_wf_003": "differs from Excel with the 1.x defaults",
+    "b4_wf_004": "differs from Excel with the 1.x defaults",
+    "b4_wf_005": "differs from Excel with the 1.x defaults",
+    "b4_wf_006": "differs from Excel with the 1.x defaults",
+    "b4_wf_007": "differs from Excel with the 1.x defaults",
+    "b4_wf_008": "differs from Excel with the 1.x defaults",
+    "b4_wf_009": "differs from Excel with the 1.x defaults",
+    "b4_wf_010": "differs from Excel with the 1.x defaults",
+    "b4_wf_011": "differs from Excel with the 1.x defaults",
+    "b4_wf_012": "differs from Excel with the 1.x defaults",
+    "b4_wf_013": "differs from Excel with the 1.x defaults",
+    "b4_wf_014": "differs from Excel with the 1.x defaults",
+    "b4_wf_015": "differs from Excel with the 1.x defaults",
+    "b4_wf_018": "differs from Excel with the 1.x defaults",
+    "b4_wf_019": "differs from Excel with the 1.x defaults",
+    "b4_wf_020": "differs from Excel with the 1.x defaults",
+    "b4_wf_021": "differs from Excel with the 1.x defaults",
+    "b4_wf_022": "differs from Excel with the 1.x defaults",
+    "b4_wf_023": "differs from Excel with the 1.x defaults",
+    "b4_wf_024": "differs from Excel with the 1.x defaults",
+    "b4_wf_025": "differs from Excel with the 1.x defaults",
+    "b4_wf_026": "differs from Excel with the 1.x defaults",
+    "b4_wf_027": "differs from Excel with the 1.x defaults",
+    "b4_wf_028": "differs from Excel with the 1.x defaults",
+    "b4_wf_029": "differs from Excel with the 1.x defaults",
+    "b4_wf_030": "differs from Excel with the 1.x defaults",
+    "b4_wf_031": "differs from Excel with the 1.x defaults",
+    "b4_wf_032": "differs from Excel with the 1.x defaults",
+    "b4_wf_033": "differs from Excel with the 1.x defaults",
+    "b4_wf_034": "differs from Excel with the 1.x defaults",
+    "b4_wf_035": "differs from Excel with the 1.x defaults",
+    "b4_wf_036": "differs from Excel with the 1.x defaults",
+    "b4_wf_037": "differs from Excel with the 1.x defaults",
+    "b4_wf_038": "differs from Excel with the 1.x defaults",
+    "b4_wf_039": "differs from Excel with the 1.x defaults",
+    "b4_wf_040": "differs from Excel with the 1.x defaults",
+    "b4_wf_041": "differs from Excel with the 1.x defaults",
+    "b4_wf_042": "differs from Excel with the 1.x defaults",
+    "b4_wf_043": "differs from Excel with the 1.x defaults",
+    "b4_wf_044": "differs from Excel with the 1.x defaults",
+    "b4_wf_045": "differs from Excel with the 1.x defaults",
+    "b4_wf_046": "differs from Excel with the 1.x defaults",
+    "b4_wf_047": "differs from Excel with the 1.x defaults",
+    "b4_wf_048": "differs from Excel with the 1.x defaults",
+    "b4_wf_049": "differs from Excel with the 1.x defaults",
+    "b4_wf_050": "differs from Excel with the 1.x defaults",
+    "b4_wf_051": "differs from Excel with the 1.x defaults",
+    "b4_wf_052": "differs from Excel with the 1.x defaults",
+    "b4_wf_053": "differs from Excel with the 1.x defaults",
+    "b4_wf_054": "differs from Excel with the 1.x defaults",
+    "b4_wf_055": "differs from Excel with the 1.x defaults",
+    "b4_wf_056": "differs from Excel with the 1.x defaults",
+    "b4_wf_057": "differs from Excel with the 1.x defaults",
+    "b4_wf_058": "differs from Excel with the 1.x defaults",
+    "b4_wf_059": "differs from Excel with the 1.x defaults",
+    "b4_wf_060": "differs from Excel with the 1.x defaults",
+    "b4_wf_061": "differs from Excel with the 1.x defaults",
+    "b4_wf_062": "differs from Excel with the 1.x defaults",
+    "b4_wf_063": "differs from Excel with the 1.x defaults",
+    "b4_wf_064": "differs from Excel with the 1.x defaults",
+    "b4_wf_065": "differs from Excel with the 1.x defaults",
+    "b4_wf_066": "differs from Excel with the 1.x defaults",
+    "b4_wf_072": "differs from Excel with the 1.x defaults",
+    "b4_wf_073": "differs from Excel with the 1.x defaults",
+    "b4_wf_074": "differs from Excel with the 1.x defaults",
+    "b4_wf_075": "differs from Excel with the 1.x defaults",
+    "b4_wf_076": "differs from Excel with the 1.x defaults",
+    "b4_wf_077": "differs from Excel with the 1.x defaults",
+    "b4_wf_078": "differs from Excel with the 1.x defaults",
+    "b4_wf_079": "differs from Excel with the 1.x defaults",
+    "b4_wf_080": "differs from Excel with the 1.x defaults",
+    "b4_wf_081": "differs from Excel with the 1.x defaults",
+    "b4_wf_082": "differs from Excel with the 1.x defaults",
+    "b4_wf_083": "differs from Excel with the 1.x defaults",
+    "b4_wf_084": "differs from Excel with the 1.x defaults",
+    "b4_wf_085": "differs from Excel with the 1.x defaults",
+    "b4_wf_086": "differs from Excel with the 1.x defaults",
+    "b4_wf_087": "differs from Excel with the 1.x defaults",
+    "b4_wf_088": "differs from Excel with the 1.x defaults",
+    "b4_wf_089": "differs from Excel with the 1.x defaults",
+    "b4_wf_090": "differs from Excel with the 1.x defaults",
+    "b4_wf_091": "differs from Excel with the 1.x defaults",
+    "b4_wf_092": "differs from Excel with the 1.x defaults",
+    "b4_wf_093": "differs from Excel with the 1.x defaults",
+    "b4_wf_094": "differs from Excel with the 1.x defaults",
+    "b4_assign_00": "differs from Excel with the 1.x defaults",
+    "b4_assign_01": "differs from Excel with the 1.x defaults",
+    "b4_assign_02": "differs from Excel with the 1.x defaults",
+    "b4_assign_03": "differs from Excel with the 1.x defaults",
+    "b4_assign_04": "differs from Excel with the 1.x defaults",
+    "b4_assign_05": "differs from Excel with the 1.x defaults",
+    "b4_assign_06": "differs from Excel with the 1.x defaults",
+    "b4_assign_07": "differs from Excel with the 1.x defaults",
+    "b4_assign_08": "differs from Excel with the 1.x defaults",
+    "b4_assign_10": "differs from Excel with the 1.x defaults",
+    "b4_assign_11": "differs from Excel with the 1.x defaults",
+    "b4_assign_12": "differs from Excel with the 1.x defaults",
+    "b4_assign_14": "differs from Excel with the 1.x defaults",
+    "b4_assign_16": "differs from Excel with the 1.x defaults",
+}
+
 
 def expected_outcome(row):
     """Excel's outcome, with dates typed without a year moved to this year.
@@ -214,11 +370,11 @@ def expected_outcome(row):
 def main():
     cases = {
         case["id"]: case
-        for path in (CASES, CASES_2, CASES_3)
+        for path in (CASES, CASES_2, CASES_3, CASES_4)
         for case in vba_oracle.load_cases(path)
     }
     observations = []
-    for path in (RESULTS, RESULTS_2, RESULTS_3):
+    for path in (RESULTS, RESULTS_2, RESULTS_3, RESULTS_4):
         header, *rows = [
             json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
         ]

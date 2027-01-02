@@ -17,6 +17,7 @@ impl<X: Backend> Engine<X> {
                 return Err("IsObject requires 1 argument".to_string());
             }
             let is_object = match &args[0] {
+                Expr::Var(name) if name == "nothing" => true,
                 Expr::Var(name) => {
                     self.object_variable_ref(name).is_some()
                         || self
@@ -307,6 +308,7 @@ impl<X: Backend> Engine<X> {
                 let units = match vals.first().ok_or("Len requires 1 argument")? {
                     Variant::Str(s) => crate::formula::cjk::utf16_len(s) as i64,
                     Variant::Empty => 0,
+                    Variant::Null => return Ok(Variant::Null),
                     v => crate::formula::cjk::utf16_len(&v.to_string()) as i64,
                 };
                 Ok(Variant::Integer(if name == "lenb" {
@@ -356,15 +358,24 @@ impl<X: Backend> Engine<X> {
             )),
             "trim" => {
                 let s = vba_to_str(vals.first().ok_or("Trim requires 1 argument")?);
-                Ok(Variant::Str(s.trim().to_string().into()))
+                // VBA strips spaces (and the full-width space), not tabs.
+                Ok(Variant::Str(
+                    s.trim_matches([' ', '\u{3000}']).to_string().into(),
+                ))
             }
             "ltrim" => {
                 let s = vba_to_str(vals.first().ok_or("LTrim requires 1 argument")?);
-                Ok(Variant::Str(s.trim_start().to_string().into()))
+                // VBA strips spaces (and the full-width space), not tabs.
+                Ok(Variant::Str(
+                    s.trim_start_matches([' ', '\u{3000}']).to_string().into(),
+                ))
             }
             "rtrim" => {
                 let s = vba_to_str(vals.first().ok_or("RTrim requires 1 argument")?);
-                Ok(Variant::Str(s.trim_end().to_string().into()))
+                // VBA strips spaces (and the full-width space), not tabs.
+                Ok(Variant::Str(
+                    s.trim_end_matches([' ', '\u{3000}']).to_string().into(),
+                ))
             }
             "abs" => {
                 // Abs(Null) is Null in VBA (checked in Excel for Mac 16.108)
@@ -799,6 +810,8 @@ impl<X: Backend> Engine<X> {
                 // `@` holds a character of the text, or a space, filling from
                 // the right.
                 let mut text = match v {
+                    Variant::Str(s) if fmt == ">" => crate::formula::cjk::excel_upper(s),
+                    Variant::Str(s) if fmt == "<" => crate::formula::cjk::excel_lower(s),
                     Variant::Str(s) if !fmt.is_empty() && fmt.bytes().all(|b| b == b'@') => {
                         format!("{s:>width$}", width = fmt.len())
                     }
@@ -989,7 +1002,9 @@ impl<X: Backend> Engine<X> {
                 let v = vals.first().ok_or("IsDate requires 1 argument")?;
                 Ok(Variant::Boolean(match v {
                     Variant::Date(_) => true,
-                    Variant::Str(s) => parse_vba_date_string(s).is_some(),
+                    Variant::Str(s) => {
+                        parse_vba_date_string(s).is_some() || month_name_date(s.trim())
+                    }
                     _ => false,
                 }))
             }

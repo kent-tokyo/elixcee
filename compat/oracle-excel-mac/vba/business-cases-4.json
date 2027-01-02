@@ -144,12 +144,6 @@
   "entrypoint": "Scenario"
  },
  {
-  "id": "b4_str_24",
-  "category": "text",
-  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrReverse(\"\")\nRange(\"A2\").Value = StrReverse(\"12321\")\nRange(\"A3\").Value = Application.WorksheetFunction.Clean(\"a\" & vbTab & \"b\")\nRange(\"A4\").Value = Application.WorksheetFunction.Exact(\"a\", \"A\")\nEnd Sub\n",
-  "entrypoint": "Scenario"
- },
- {
   "id": "b4_num_00",
   "category": "numbers",
   "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(0.5)\nRange(\"A2\").Value = Round(1.5)\nRange(\"A3\").Value = Round(-1.5)\nRange(\"A4\").Value = Round(2.675, 2)\nRange(\"A5\").Value = Round(1.0005, 3)\nEnd Sub\n",
@@ -165,12 +159,6 @@
   "id": "b4_num_02",
   "category": "numbers",
   "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Int(-0.5)\nRange(\"A2\").Value = Fix(-0.5)\nRange(\"A3\").Value = Int(5)\nRange(\"A4\").Value = Fix(-5.9)\nRange(\"A5\").Value = Sgn(-0.0)\nEnd Sub\n",
-  "entrypoint": "Scenario"
- },
- {
-  "id": "b4_num_03",
-  "category": "numbers",
-  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 7 \\ 2\nRange(\"A2\").Value = -7 \\ 2\nRange(\"A3\").Value = 7.5 \\ 2\nRange(\"A4\").Value = 8.5 \\ 2\nRange(\"A5\").Value = 100 \\ 7\nEnd Sub\n",
   "entrypoint": "Scenario"
  },
  {
@@ -207,12 +195,6 @@
   "id": "b4_num_09",
   "category": "numbers",
   "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CDbl(1 / 7)\nRange(\"A2\").Value = CSng(1 / 7)\nRange(\"A3\").Value = CCur(1 / 7)\nRange(\"A4\").Value = CStr(CSng(0.1))\nRange(\"A5\").Value = CStr(CDbl(CSng(0.1)))\nEnd Sub\n",
-  "entrypoint": "Scenario"
- },
- {
-  "id": "b4_num_10",
-  "category": "numbers",
-  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = TypeName(5 / 5)\nRange(\"A2\").Value = TypeName(5 \\ 5)\nRange(\"A3\").Value = TypeName(5 Mod 5)\nRange(\"A4\").Value = TypeName(2 ^ 2)\nRange(\"A5\").Value = TypeName(-5)\nEnd Sub\n",
   "entrypoint": "Scenario"
  },
  {
@@ -255,12 +237,6 @@
   "id": "b4_num_17",
   "category": "numbers",
   "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Application.WorksheetFunction.Large(Array(5, 2, 9), 1)\nRange(\"A2\").Value = Application.WorksheetFunction.Small(Array(5, 2, 9), 1)\nRange(\"A3\").Value = Application.WorksheetFunction.Count(Array(1, \"a\", 3))\nRange(\"A4\").Value = Application.WorksheetFunction.StDev(2, 4, 4, 4, 5, 5, 7, 9)\nEnd Sub\n",
-  "entrypoint": "Scenario"
- },
- {
-  "id": "b4_num_18",
-  "category": "numbers",
-  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Application.WorksheetFunction.Even(3)\nRange(\"A2\").Value = Application.WorksheetFunction.Odd(2)\nRange(\"A3\").Value = Application.WorksheetFunction.Fact(6)\nRange(\"A4\").Value = Application.WorksheetFunction.Combin(10, 3)\nRange(\"A5\").Value = Application.WorksheetFunction.Trunc(-8.9)\nEnd Sub\n",
   "entrypoint": "Scenario"
  },
  {

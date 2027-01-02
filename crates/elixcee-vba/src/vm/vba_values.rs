@@ -83,6 +83,11 @@ pub fn format_vba(v: &Variant, fmt: &str, locale: formula::FormulaLocale) -> Str
         if let Some(code) = named {
             return crate::formula::numfmt_format_number(serial, code);
         }
+        if let Variant::Date(_) = v
+            && let Some(code) = with_quarter(serial, fmt)
+        {
+            return crate::formula::numfmt_format_number(serial, &code);
+        }
         let code = vba_minutes_as_excel(fmt);
         let lower = code.to_ascii_lowercase();
         if crate::formula::is_date_format(&code) {
@@ -101,6 +106,31 @@ pub fn format_vba(v: &Variant, fmt: &str, locale: formula::FormulaLocale) -> Str
         _ => return vba_to_str(v),
     };
     crate::formula::numfmt_format_number(num, &literal_letters(fmt))
+}
+
+/// `fmt` with each `q` replaced by the quarter of `serial`, for a format made
+/// of literals and `q` only, such as `\Qq`.
+fn with_quarter(serial: f64, fmt: &str) -> Option<String> {
+    let quarter = (vba_ymd_from_days(serial as i64).1 - 1) / 3 + 1;
+    let mut out = String::new();
+    let mut found = false;
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push('\\');
+                out.push(chars.next()?);
+            }
+            'q' | 'Q' => {
+                found = true;
+                out.push('\\');
+                out.push_str(&quarter.to_string());
+            }
+            c if c.is_ascii_alphanumeric() || c == '"' => return None,
+            c => out.push(c),
+        }
+    }
+    found.then_some(out)
 }
 
 /// In a VBA numeric format `e` and `g` are ordinary text (except `E+`/`E-`),
@@ -197,6 +227,20 @@ fn month_day_year(text: &str) -> Option<i64> {
         .then(|| first + day - 1)
 }
 
+/// `June 15, 2027`, as `IsDate` reads it.
+pub(super) fn month_name_date(text: &str) -> bool {
+    month_day_year(text).is_some()
+}
+
+/// Whether commas in `text` are thousands separators: groups of three digits.
+fn grouped_in_threes(text: &str) -> bool {
+    let whole = text.split(['.', 'e', 'E']).next().unwrap_or(text);
+    whole
+        .split(',')
+        .skip(1)
+        .all(|g| g.trim_end_matches(')').len() == 3)
+}
+
 /// What Excel stores when a macro assigns `text` to a cell: it reads the text
 /// as if it had been typed, so numbers, booleans and dates convert and a
 /// leading apostrophe keeps the rest as text. `today` is the VBA serial used
@@ -215,6 +259,29 @@ pub fn excel_cell_input(text: &str, _locale: formula::FormulaLocale, today: i64)
     }
     if trimmed.eq_ignore_ascii_case("false") {
         return Variant::Boolean(false);
+    }
+    // Typing an error value gives that error.
+    if trimmed.starts_with('#')
+        && let Ok(error) = trimmed
+            .to_ascii_uppercase()
+            .parse::<elixcee_types::ExcelError>()
+    {
+        return Variant::Error(error);
+    }
+    // "1,23" is not a number: commas group thousands.
+    if trimmed.contains(',') && !trimmed.contains(", ") && !grouped_in_threes(trimmed) {
+        return Variant::Str(text.into());
+    }
+    // `12 AM`: an hour alone is a time.
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(hour) = upper
+        .strip_suffix(" AM")
+        .or_else(|| upper.strip_suffix(" PM"))
+        && hour.bytes().all(|b| b.is_ascii_digit())
+        && let Some(time) =
+            parse_vba_time_string(&format!("{hour}:00 {}", &upper[hour.len() + 1..]))
+    {
+        return Variant::Float(time);
     }
     // "$5" is a Currency amount.
     if let Some(amount) = trimmed.strip_prefix('$')
@@ -249,7 +316,8 @@ pub fn excel_cell_input(text: &str, _locale: formula::FormulaLocale, today: i64)
             date = format!("{year}/{month}/{day}");
         }
         if let Some(serial) = parse_vba_date_string(&date) {
-            return if serial.fract() == 0.0 {
+            // A time alone is a number, midnight included.
+            return if serial.fract() == 0.0 && date.contains(['/', '-']) {
                 Variant::Date(serial as i64)
             } else {
                 Variant::Float(serial)
@@ -964,6 +1032,16 @@ pub fn unix_seconds_of_day() -> u64 {
 
 #[doc(hidden)]
 pub fn to_cell_index(v: Variant, label: &str) -> Result<u32, String> {
+    // `Cells(1, "C")`
+    if label == "col"
+        && let Variant::Str(letters) = &v
+        && (1..=3).contains(&letters.len())
+        && letters.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Ok(letters.bytes().fold(0, |n, b| {
+            n * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
+        }));
+    }
     let f = to_f64(&v)?;
     if f < 1.0 || f.fract() != 0.0 {
         return Err(format!(

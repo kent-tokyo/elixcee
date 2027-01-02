@@ -42,6 +42,9 @@ pub(super) fn range_address(range: &RangeRef) -> String {
         .areas
         .iter()
         .map(|area| {
+            if let Some(line) = whole_line_address(*area, true, true) {
+                return line;
+            }
             let start = format!("${}${}", column_letters(area.start_col), area.start_row);
             let end = format!("${}${}", column_letters(area.end_col), area.end_row);
             if start == end {
@@ -52,6 +55,28 @@ pub(super) fn range_address(range: &RangeRef) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// `$3:$3` or `$B:$B` for a rectangle that spans the sheet in one direction.
+pub(super) fn whole_line_address(area: Rect, row_abs: bool, col_abs: bool) -> Option<String> {
+    let dollar = |on| if on { "$" } else { "" };
+    let all_rows = area.start_row == 1 && area.end_row == axis_limit(Axis::Row);
+    let all_cols = area.start_col == 1 && area.end_col == axis_limit(Axis::Column);
+    match (all_rows, all_cols) {
+        (false, true) => Some(format!(
+            "{d}{}:{d}{}",
+            area.start_row,
+            area.end_row,
+            d = dollar(row_abs)
+        )),
+        (true, false) => Some(format!(
+            "{d}{}:{d}{}",
+            column_letters(area.start_col),
+            column_letters(area.end_col),
+            d = dollar(col_abs)
+        )),
+        _ => None,
+    }
 }
 
 /// Whole rows or columns (`"A:A"`, `"2:5"`, `"A:C,E:E"`) as rectangles

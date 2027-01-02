@@ -109,6 +109,7 @@ impl<X: Backend> Engine<X> {
                         && array.rank() == 1
                     {
                         redim_preserve_in_place(array, *bound, max_elements)?;
+                        self.fill_empty_elements(name);
                         return Ok(());
                     }
                 }
