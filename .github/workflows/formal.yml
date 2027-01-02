@@ -11,6 +11,8 @@ on:
       - 'src/formula/eval/reference.rs'
       - 'crates/elixcee-vba/src/vm/vba_values.rs'
       - 'crates/elixcee-vba/src/vm/model.rs'
+      - 'src/formula/eval/range_cache.rs'
+      - 'crates/elixcee-mcp/src/safety.rs'
       - '.github/workflows/formal.yml'
   workflow_dispatch:
 
@@ -36,7 +38,7 @@ jobs:
       - name: Model check
         working-directory: formal/tla
         run: |
-          for spec in EditHistory ParallelZip SafeSave ChangeLog RowReader Recalc; do
+          for spec in EditHistory ParallelZip SafeSave ChangeLog RowReader Recalc RangeCache Checkpoint; do
             java -cp /tmp/tla2tools.jar tlc2.TLC -config "$spec.cfg" "$spec.tla"
           done
 

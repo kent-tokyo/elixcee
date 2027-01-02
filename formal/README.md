@@ -34,6 +34,8 @@ no Lean. None of the files uses `sorry` or adds an axiom.
 | `SafeSave.tla` | `src/save.rs` | A failure or power loss leaves the destination as it was or complete. |
 | `RowReader.tla` | `src/reader/rows.rs` | Batches reach the caller in order with none missing, and every thread ends, also when the caller closes early. |
 | `Recalc.tla` | `src/vm/sheet_api.rs`, `src/vm/recalc.rs` | A sheet not marked for recalculation shows current results, also after a canceled recalculation. |
+| `RangeCache.tla` | `src/formula/eval/range_cache.rs` | A range result shared between formulas always equals a fresh one, whatever was written since. |
+| `Checkpoint.tla` | `crates/elixcee-mcp/src/safety.rs` | A checkpoint never changes once taken, so rollback restores that state, any number of times. |
 | `ChangeLog.tla` | `src/cell_map.rs`, `WorkbookPlan::follow` | A change log that can be replayed names every changed cell. The Rust test `a_change_log_that_answers_has_every_changed_cell` checks the same on the real map. |
 
 Run with [TLC](https://github.com/tlaplus/tlaplus/releases) (`tla2tools.jar`):
@@ -46,12 +48,14 @@ java -cp tla2tools.jar tlc2.TLC -config SafeSave.cfg SafeSave.tla
 java -cp tla2tools.jar tlc2.TLC -config ChangeLog.cfg ChangeLog.tla
 java -cp tla2tools.jar tlc2.TLC -config RowReader.cfg RowReader.tla
 java -cp tla2tools.jar tlc2.TLC -config Recalc.cfg Recalc.tla
+java -cp tla2tools.jar tlc2.TLC -config RangeCache.cfg RangeCache.tla
+java -cp tla2tools.jar tlc2.TLC -config Checkpoint.cfg Checkpoint.tla
 ```
 
 Each spec keeps a switch for the behaviour before its fix, to show that the
 check can fail: set `UndoInTxn = TRUE` (EditHistory), or `CatchPanic`,
 `Atomic`, `SyncFirst`, `StopOnBulk`, `StopWhenFull`, `UseTurn`, `TurnCloses`,
-`KeepPending` or `DropPlan = FALSE` in the `.cfg`.
+`KeepPending`, `DropPlan`, `Invalidate` or `CopyOnRestore = FALSE` in the `.cfg`.
 
 ## Kani (Rust proofs)
 
