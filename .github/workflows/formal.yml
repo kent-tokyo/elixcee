@@ -1,11 +1,16 @@
 name: Formal models
 
-# Only when a model changes, so ordinary PRs do not wait for another runner.
+# Only when a model or proven code changes, so ordinary PRs do not wait for
+# another runner.
 on:
   pull_request:
     paths:
       - 'formal/**'
       - 'src/**/*_table.tsv'
+      - 'crates/elixcee-types/src/lib.rs'
+      - 'src/formula/eval/reference.rs'
+      - 'crates/elixcee-vba/src/vm/vba_values.rs'
+      - 'crates/elixcee-vba/src/vm/model.rs'
       - '.github/workflows/formal.yml'
   workflow_dispatch:
 
@@ -47,7 +52,20 @@ jobs:
       - name: Check proofs and the expected-value tables
         working-directory: formal/lean
         run: |
-          for model in Shift:formula/shift XString:xstring Rect:vm/rect; do
+          for model in Shift:formula/shift XString:xstring Rect:vm/rect Date:formula/date; do
             lean -DwarningAsError=true "${model%:*}.lean"
             lean --run "${model%:*}.lean" | diff - "../../src/${model#*:}_table.tsv"
           done
+
+  kani:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [elixcee-types, elixcee-vba]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          args: -p ${{ matrix.package }}

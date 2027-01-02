@@ -10,6 +10,7 @@ They are development tools only and are not part of any package.
 | `Shift.lean` | `src/formula/rewrite.rs` | Inserting and deleting lines keeps surviving cells in order, nothing passes the end of the sheet, deleting an insert restores every reference, and a range covers exactly its surviving cells. |
 | `XString.lean` | `src/xml_util.rs`, `src/reader/sheet.rs` | Any text written with `_xHHHH_` escapes reads back unchanged. |
 | `Rect.lean` | `src/vm/range_rules.rs` | Cutting rectangles out of a range leaves exactly the other cells, none twice. |
+| `Date.lean` | `serial_to_ymd` (`crates/elixcee-types`), `date_to_serial` (`src/formula/eval/reference.rs`) | Every serial number from 1 reads as a real date (60 as Excel's 1900-02-29) and converts back to itself. |
 
 ```sh
 cd formal/lean
@@ -17,6 +18,7 @@ lean Shift.lean                                            # check the proofs
 lean --run Shift.lean > ../../src/formula/shift_table.tsv  # expected values
 lean --run XString.lean > ../../src/xstring_table.tsv
 lean --run Rect.lean > ../../src/vm/rect_table.tsv
+lean --run Date.lean > ../../src/formula/date_table.tsv
 ```
 
 The proofs are about the models. A Rust test for each
@@ -60,11 +62,14 @@ Proofs that run on the code itself, in `#[cfg(kani)] mod proofs` next to it.
 | `VbaArray::linear_index_for` | A 2-D subscript (up to 5 by 5 elements) is accepted exactly when it is inside the bounds, stays inside the storage, and no two subscripts share an element. |
 | `currency_scaled_op` | Currency `+` and `-` are exact or overflow, for every pair; `*` rounds the exact product to four places, ties to even, for factors up to +-3.2767. |
 | `scale_currency_float` | Converting any Double to Currency neither panics nor wraps. |
+| `coerce_to_scalar_type` | Assigning a whole number or a Double to `Byte`, `Integer` or `Long` keeps or rounds it (ties to even) or overflows; it never wraps. |
 
 ```sh
 cargo install --locked kani-verifier && cargo kani setup
 cargo kani -p elixcee-types
 cargo kani -p elixcee-vba
 ```
+
+CI runs them (and the models) when a proven file or a model changes.
 
 A model is not the code. When the modelled code changes, update the spec.
