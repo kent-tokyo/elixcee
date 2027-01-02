@@ -113,11 +113,21 @@ fn elements(
 pub(crate) fn without_references(rule: &str) -> String {
     let mut out = String::new();
     let mut rest = rule;
-    while let Some(start) = rest.find("<formula") {
+    // `<formula>` in the main rules, `<f>` in the `x14` ones.
+    while let Some(start) = [rest.find("<formula"), rest.find("<f>")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
         let Some(open) = rest[start..].find('>').map(|i| start + i + 1) else {
             break;
         };
-        let end = rest[open..].find("</formula").map_or(open, |i| open + i);
+        let closing = if rest[start..].starts_with("<f>") {
+            "</f>"
+        } else {
+            "</formula"
+        };
+        let end = rest[open..].find(closing).map_or(open, |i| open + i);
         out.push_str(&rest[..open]);
         match formula_shape(&rest[open..end]) {
             Some(shape) => out.push_str(&shape),
@@ -216,13 +226,25 @@ pub(crate) fn features(path: &str) -> Option<Features> {
             ..SheetFeatures::default()
         };
         for block in elements(&xml, "conditionalFormatting", &["extLst"], &format) {
-            let range = first_attr(&block, "sqref").unwrap_or_default();
-            let rules = block.split_once('>').map_or("", |(_, rest)| rest);
-            features.conditional.entry(range).or_default().push_str(
-                rules
-                    .strip_suffix("</conditionalFormatting>")
-                    .unwrap_or(rules),
-            );
+            let mut rules = block.split_once('>').map_or("", |(_, rest)| rest);
+            rules = rules
+                .strip_suffix("</conditionalFormatting>")
+                .unwrap_or(rules);
+            let mut rules = rules.to_string();
+            let mut range = first_attr(&block, "sqref").unwrap_or_default();
+            // The `x14` form in `extLst` names its range in a child element.
+            if range.is_empty()
+                && let Some(start) = rules.find("<sqref>")
+                && let Some(end) = rules[start..].find("</sqref>")
+            {
+                range = rules[start + 7..start + end].to_string();
+                rules.replace_range(start..start + end + 8, "");
+            }
+            features
+                .conditional
+                .entry(range)
+                .or_default()
+                .push_str(&rules);
         }
         for rule in elements(&xml, "dataValidation", &["extLst"], &keep) {
             let range = first_attr(&rule, "sqref").unwrap_or_default();

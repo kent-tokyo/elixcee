@@ -410,7 +410,9 @@ class Vm:
         at most ``max_chars`` characters."""
         ...
 
-    def diff(self, other: Vm) -> dict[str, Any]:
+    def diff(
+        self, other: Vm, before_path: str | None = None, after_path: str | None = None
+    ) -> dict[str, Any]:
         """Compare this workbook (before) with *other* (after).
 
         The result has ``total``, ``counts`` by kind and ``changes``, each

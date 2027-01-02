@@ -7,7 +7,9 @@ use elixcee::vm::Vm;
 use serde_json::{Map, Value, json};
 
 use super::tools::pivot::Extras;
-use super::{Server, ToolError, ToolResult, opt_str, path_string, req_str};
+use super::{
+    Server, ToolError, ToolResult, opt_str, path_string, req_str, save_workbook_verified, tools,
+};
 
 /// Most checkpoints one workbook keeps.
 const MAX_CHECKPOINTS: usize = 20;
@@ -18,7 +20,10 @@ const MAX_DIFF_LISTED: usize = 200;
 
 /// A diff as JSON, listing at most `limit` changes.
 pub(super) fn diff_json(before: &mut Vm, after: &mut Vm, limit: usize) -> Result<Value, ToolError> {
-    let mut report: DiffReport = analysis::diff(before, after);
+    report_json(analysis::diff(before, after), limit)
+}
+
+fn report_json(mut report: DiffReport, limit: usize) -> Result<Value, ToolError> {
     report.changes.truncate(limit);
     let mut value: Value =
         serde_json::from_str(&report.to_json()).map_err(|e| format!("internal error: {e}"))?;
@@ -145,7 +150,34 @@ impl Server {
             }
         };
         let mut after = workbook.vm.fork();
-        let mut out = diff_json(&mut before, &mut after, MAX_DIFF_LISTED)?;
+        let mut report = analysis::diff(&mut before, &mut after);
+        // Against the file on disk, also compare what saving now would write.
+        let mut package_checked = false;
+        if against.is_none() && other.is_none() {
+            let path = path_string(workbook.path.as_ref().ok_or("this workbook has no file")?)?;
+            let extension = std::path::Path::new(&path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            if matches!(extension.as_str(), "xlsx" | "xlsm") {
+                let saved = std::env::temp_dir().join(format!(
+                    "elixcee-diff-{}-{}.{extension}",
+                    std::process::id(),
+                    self.next_id
+                ));
+                let saved_text = path_string(&saved)?;
+                let built = save_workbook_verified(&workbook.vm, &saved_text)
+                    .map_err(ToolError::from)
+                    .and_then(|()| tools::pivot::apply(&saved, &workbook.extras));
+                if built.is_ok() {
+                    package_checked = analysis::diff_packages(&mut report, &path, &saved_text);
+                }
+                let _ = std::fs::remove_file(&saved);
+            }
+        }
+        let mut out = report_json(report, MAX_DIFF_LISTED)?;
+        out["package_checked"] = json!(package_checked);
         out["before"] = json!(described);
         Ok(out)
     }
