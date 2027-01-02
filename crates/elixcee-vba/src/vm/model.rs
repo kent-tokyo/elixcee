@@ -743,11 +743,17 @@ fn convert_to_scalar_type(
     {
         return Ok(value);
     }
-    let number = coerce_vba_numeric(&value, locale)?.round_ties_even();
+    round_into_range(coerce_vba_numeric(&value, locale)?, lower, upper).map(Variant::Integer)
+}
+
+/// `number` rounded to the nearest whole number, ties to even, or Overflow
+/// when that is outside `lower..=upper`.
+fn round_into_range(number: f64, lower: i64, upper: i64) -> Result<i64, String> {
+    let number = number.round_ties_even();
     if !(number >= lower as f64 && number <= upper as f64) {
         return Err("Overflow".into());
     }
-    Ok(Variant::Integer(number as i64))
+    Ok(number as i64)
 }
 
 #[doc(hidden)]
@@ -1174,48 +1180,46 @@ impl ObjectRef {
 mod proofs {
     use super::*;
 
-    fn integer_type() -> (ScalarType, i64, i64) {
+    /// The ranges of `Byte`, `Integer` and `Long`.
+    fn integer_range() -> (i64, i64) {
         match kani::any::<u8>() % 3 {
-            0 => (ScalarType::Byte, 0, 255),
-            1 => (
-                ScalarType::Integer,
-                i64::from(i16::MIN),
-                i64::from(i16::MAX),
-            ),
-            _ => (ScalarType::Long, i64::from(i32::MIN), i64::from(i32::MAX)),
+            0 => (0, 255),
+            1 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            _ => (i64::from(i32::MIN), i64::from(i32::MAX)),
         }
     }
 
-    /// Assigning a whole number to a `Byte`, `Integer` or `Long` keeps it
-    /// exactly when it fits, and overflows otherwise.
+    // The proofs call the rounding step itself: going through
+    // `coerce_to_scalar_type` pulls float formatting into the model, which
+    // CBMC does not finish.
+
+    /// A whole number is kept exactly when it fits, and overflows otherwise.
     #[kani::proof]
-    #[kani::unwind(12)]
-    fn integer_assignment_keeps_or_overflows() {
-        let (ty, lower, upper) = integer_type();
+    fn whole_numbers_are_kept_or_overflow() {
+        let (lower, upper) = integer_range();
         let n: i16 = kani::any();
         let shift: u8 = kani::any();
         kani::assume(shift <= 24);
         let n = i64::from(n) << shift;
-        let result = coerce_to_scalar_type(Variant::Integer(n), ty, formula::FormulaLocale::EnUs);
-        match result {
-            Ok(Variant::Integer(kept)) => assert!(kept == n && n >= lower && n <= upper),
-            Ok(_) => assert!(false),
+        match round_into_range(n as f64, lower, upper) {
+            Ok(kept) => assert!(kept == n && n >= lower && n <= upper),
             Err(_) => assert!(n < lower || n > upper),
         }
     }
 
-    /// A `Double` assigned to a whole-number type is rounded to the nearest
-    /// one, ties to even, and never wraps.
+    /// A Double rounds to the nearest whole number that fits, or overflows.
     #[kani::proof]
-    #[kani::unwind(12)]
-    fn double_assignment_rounds_or_overflows() {
-        let (ty, lower, upper) = integer_type();
+    fn doubles_round_or_overflow() {
+        let (lower, upper) = integer_range();
         let value: f64 = kani::any();
-        kani::assume(value.is_finite());
-        let result = coerce_to_scalar_type(Variant::Float(value), ty, formula::FormulaLocale::EnUs);
-        if let Ok(Variant::Integer(kept)) = result {
-            assert!(kept >= lower && kept <= upper);
-            assert!((kept as f64 - value).abs() <= 0.5);
+        match round_into_range(value, lower, upper) {
+            Ok(kept) => {
+                assert!(kept >= lower && kept <= upper);
+                assert!((kept as f64 - value).abs() <= 0.5);
+            }
+            Err(_) => assert!(
+                value.is_nan() || value <= lower as f64 - 0.5 || value >= upper as f64 + 0.5
+            ),
         }
     }
 }
