@@ -22,6 +22,7 @@ It depends on whether you need formulas calculated or macros run.
 - Reads `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.ods`, CSV and more.
 - Offers an [openpyxl-style API](../openpyxl-migration.md) and
   [pandas helpers](../pandas.md).
+- Has a pure Rust engine: no C or C++ libraries are built or bundled.
 - Ships as a Python package, Rust crate, CLI and [MCP server](excel-mcp-server.md).
 
 ## Where it does not

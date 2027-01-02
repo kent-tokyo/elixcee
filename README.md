@@ -5,11 +5,17 @@
 [![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
 
 Headless Excel workbook automation in Rust and Python. Edit `.xlsx`/`.xlsm`
 files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
+
+**Pure Rust engine.** The Rust crates, CLI, MCP server, Python extension and
+WASM module build and bundle no C or C++ libraries, and CI rejects dependencies
+that do. The Python API layers are Python, and the npm package still writes
+files in JavaScript: [details and exceptions](docs/xlsx-architecture.md#pure-rust).
 
 The current release is `1.11.0`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
@@ -299,10 +305,6 @@ Details and known gaps: [docs/cjk.md](docs/cjk.md).
 Details and known gaps: [docs/european.md](docs/european.md).
 
 ## Development
-
-The Rust crates, CLI, MCP server, Python extension and WASM module are pure
-Rust: they build and bundle no C or C++ libraries, and CI rejects dependencies
-that do. [Details and exceptions](docs/xlsx-architecture.md#pure-rust).
 
 See the [roadmap](ROADMAP.md) for current priorities and release gates.
 Unreleased changes are listed in [CHANGELOG.md](CHANGELOG.md).
