@@ -3140,10 +3140,8 @@ fn test_vlookup_col_index_bounds() {
     );
     // col_index within range → normal
     assert_eq!(calc("=VLOOKUP(1,A1:C1,2,TRUE)", &c), Variant::Integer(2));
-    assert_eq!(
-        calc("=VLOOKUP(1,A1:C1,1.5,TRUE)", &c),
-        Variant::Error(ExcelError::Value)
-    );
+    // a fractional index is truncated, as in Excel
+    assert_eq!(calc("=VLOOKUP(1,A1:C1,1.5,TRUE)", &c), Variant::Integer(1));
 }
 
 #[test]
@@ -3166,10 +3164,8 @@ fn test_hlookup_row_index_bounds() {
         calc("=HLOOKUP(1,A1:B2,3,FALSE)", &c),
         Variant::Error(ExcelError::Ref)
     );
-    assert_eq!(
-        calc("=HLOOKUP(1,A1:B2,1.5,FALSE)", &c),
-        Variant::Error(ExcelError::Value)
-    );
+    // a fractional index is truncated, as in Excel
+    assert_eq!(calc("=HLOOKUP(1,A1:B2,1.5,FALSE)", &c), Variant::Integer(1));
 }
 
 #[test]

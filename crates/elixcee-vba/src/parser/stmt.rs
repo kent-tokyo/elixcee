@@ -525,7 +525,7 @@ impl Parser {
                 // Keep declarations whose type affects runtime assignment.
                 // `As String * 10` stays untyped: fixed-length strings are
                 // not modeled.
-                let typed = !matches!(type_name.as_str(), "variant" | "date" | "decimal")
+                let typed = !matches!(type_name.as_str(), "variant" | "decimal")
                     && *self.peek() != Tok::Star;
                 if typed {
                     return Ok(Stmt::DimRecord { var, type_name });

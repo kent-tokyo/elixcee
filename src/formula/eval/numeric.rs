@@ -13,6 +13,7 @@ pub(super) fn is_nested_aggregate_formula(formula: &str) -> bool {
         .collect();
     // Formulas loaded from a file are stored without the `=`.
     let normalized = normalized.strip_prefix('=').unwrap_or(&normalized);
+    let normalized = normalized.strip_prefix("_XLFN.").unwrap_or(normalized);
     normalized.starts_with("SUBTOTAL(") || normalized.starts_with("AGGREGATE(")
 }
 
@@ -683,7 +684,14 @@ pub(super) fn func_harmean(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 }
 
 pub(super) fn func_devsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = numeric_args(args, cells, "DEVSQ")?;
+    // Text and logical values typed as arguments count, as for STDEV.
+    let nums = match super::basic::collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
+    if nums.is_empty() {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(as_integer_if_whole(
         nums.iter().map(|v| (v - mean).powi(2)).sum(),
@@ -691,7 +699,14 @@ pub(super) fn func_devsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 }
 
 pub(super) fn func_avedev(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = numeric_args(args, cells, "AVEDEV")?;
+    // Text and logical values typed as arguments count, as for STDEV.
+    let nums = match super::basic::collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
+    if nums.is_empty() {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(Variant::Float(
         nums.iter().map(|v| (v - mean).abs()).sum::<f64>() / nums.len() as f64,

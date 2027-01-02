@@ -497,7 +497,10 @@ impl Vm {
         source: &Expr,
     ) -> Result<Vec<CollectionValue>, String> {
         Ok(match self.expr_to_object(source)? {
-            ObjectRef::Range(range) => range_cell_objects(&range)?,
+            ObjectRef::Range(range) => match line_source(source) {
+                Some(by_rows) => range_line_objects(&range, by_rows),
+                None => range_cell_objects(&range)?,
+            },
             ObjectRef::Table(table) => self
                 .table_for_each_items(&table)?
                 .into_iter()
@@ -507,5 +510,24 @@ impl Vm {
                 return Err("For Each over this object is not supported".to_string());
             }
         })
+    }
+}
+
+/// `Some(true)` when `source` ends in `.Rows`, `Some(false)` for `.Columns`.
+fn line_source(source: &Expr) -> Option<bool> {
+    let source = match source {
+        Expr::WithRangeAddrs { expr, .. } => expr,
+        other => other,
+    };
+    let Expr::ObjectRead { object, .. } = source else {
+        return None;
+    };
+    match object.as_ref() {
+        ObjectExpr::Nav { member, args, .. } if args.is_empty() => match member.as_str() {
+            "rows" => Some(true),
+            "columns" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }

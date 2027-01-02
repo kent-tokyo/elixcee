@@ -137,7 +137,8 @@ on. By default it only reads the file.
 saved in the file, and `--macro Name` runs that macro in memory, with no file
 access. Nothing is written back. Formulas that follow `NOW`, `TODAY` or `RAND`
 are not compared, and each differing cell is labelled `propagated`, `external`,
-`unsupported`, `rounding` or `unexplained`. A file saved by another library may
+`unsupported`, `rounding`, `stale` (a bare reference to a constant whose saved
+value disagrees, so the file was not recalculated) or `unexplained`. A file saved by another library may
 hold placeholder values, which then show as differences.
 
 The verdict is `verified` only when nothing was found and every formula matched.

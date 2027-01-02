@@ -716,7 +716,30 @@ impl<X: Backend> Engine<X> {
                 Ok(cur)
             }
             Expr::ElementAt { base, indices } => {
-                let value = self.eval_expr(base)?;
+                // `c(1)(1)`: the item of a Collection that is itself one.
+                let value = if let Expr::FuncCall { name, .. } = base.as_ref()
+                    && matches!(
+                        self.object_variable_ref(name),
+                        Some(ObjectRef::Collection(_))
+                    ) {
+                    match self.eval_collection_value(base)? {
+                        CollectionValue::Object(ObjectRef::Collection(id)) => {
+                            let [index] = indices.as_slice() else {
+                                return Err(
+                                    "Collection Item requires exactly one index or key".into()
+                                );
+                            };
+                            let index = self.eval_expr(index)?;
+                            return self.collection_scalar_value(id, &index);
+                        }
+                        CollectionValue::Object(_) => {
+                            return Err("Object required Set assignment".into());
+                        }
+                        CollectionValue::Scalar(value) => value,
+                    }
+                } else {
+                    self.eval_expr(base)?
+                };
                 let indices = self.eval_array_indices(indices)?;
                 match &value {
                     Variant::VbaArray(array) => array

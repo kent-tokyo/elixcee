@@ -1000,11 +1000,11 @@ pub(super) fn func_complex(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let re = to_float(&evaluate(&args[0], cells)?)?;
     let im = to_float(&evaluate(&args[1], cells)?)?;
     let suffix = if args.len() == 3 {
-        let value = to_str(&evaluate(&args[2], cells)?).to_ascii_lowercase();
-        match value.as_str() {
+        // Only the lower-case suffixes are accepted.
+        match to_str(&evaluate(&args[2], cells)?).as_str() {
             "i" => 'i',
             "j" => 'j',
-            _ => return Err("COMPLEX: suffix must be i or j".into()),
+            _ => return Ok(Variant::Error(ExcelError::Value)),
         }
     } else {
         'i'
@@ -1021,18 +1021,22 @@ pub(super) fn func_imreal(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.len() != 1 {
         return Err("IMREAL requires 1 argument".into());
     }
-    Ok(as_integer_if_whole(
-        complex_argument(&args[0], cells, "IMREAL")?.re,
-    ))
+    // Text that is not a complex number is #NUM!.
+    Ok(match complex_argument(&args[0], cells, "IMREAL") {
+        Ok(value) => as_integer_if_whole(value.re),
+        Err(_) => Variant::Error(ExcelError::Num),
+    })
 }
 
 pub(super) fn func_imaginary(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMAGINARY requires 1 argument".into());
     }
-    Ok(as_integer_if_whole(
-        complex_argument(&args[0], cells, "IMAGINARY")?.im,
-    ))
+    // Text that is not a complex number is #NUM!.
+    Ok(match complex_argument(&args[0], cells, "IMAGINARY") {
+        Ok(value) => as_integer_if_whole(value.im),
+        Err(_) => Variant::Error(ExcelError::Num),
+    })
 }
 
 pub(super) fn func_imargument(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

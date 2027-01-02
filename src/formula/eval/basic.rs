@@ -438,6 +438,11 @@ fn logical_fold(
             variant_values(match evaluate(a, cells)? {
                 Variant::Str(s) if s.eq_ignore_ascii_case("true") => Variant::Boolean(true),
                 Variant::Str(s) if s.eq_ignore_ascii_case("false") => Variant::Boolean(false),
+                // Text that reads as a number is refused; other text is
+                // ignored below.
+                Variant::Str(s) if s.trim().parse::<f64>().is_ok() => {
+                    Variant::Error(ExcelError::Value)
+                }
                 value => value,
             })
         };
@@ -446,7 +451,8 @@ fn logical_fold(
                 Variant::Error(error) => {
                     first_error.get_or_insert(error);
                 }
-                Variant::Str(_) | Variant::Empty if is_reference => {}
+                Variant::Str(_) => {}
+                Variant::Empty if is_reference => {}
                 value => {
                     seen = true;
                     result = fold(result, is_truthy(&value));

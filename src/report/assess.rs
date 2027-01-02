@@ -52,7 +52,7 @@ impl Default for VerifyOptions {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Mismatch {
-    /// `propagated`, `external`, `unsupported`, `rounding` or `unexplained`;
+    /// `propagated`, `external`, `unsupported`, `rounding`, `stale` or `unexplained`;
     /// `output` for a cell that differs after the macros.
     pub cause: &'static str,
     pub cell: String,
@@ -93,6 +93,21 @@ pub struct Verification {
     pub causes: BTreeMap<&'static str, usize>,
     /// Set when [`VerifyOptions::expected`] was given.
     pub output: Option<OutputComparison>,
+}
+
+impl Verification {
+    /// The share of compared formulas that match, and of all formulas that
+    /// were compared, in percent. `None` if nothing was compared.
+    pub fn rates(&self) -> Option<(f64, f64)> {
+        if self.compared == 0 {
+            return None;
+        }
+        let percent = |n: usize, of: usize| n as f64 * 100.0 / of as f64;
+        Some((
+            percent(self.compared - self.mismatched, self.compared),
+            percent(self.compared, self.compared + self.not_checked),
+        ))
+    }
 }
 
 /// A [`Report`] and, if it was asked for, what running the workbook showed.
@@ -216,6 +231,11 @@ impl Assessment {
             "\nverification: {} formulas compared, {} differ, {} not checked\n",
             v.compared, v.mismatched, v.not_checked
         ));
+        if let Some((matched, covered)) = v.rates() {
+            out.push_str(&format!(
+                "  {matched:.2}% of compared formulas match, {covered:.2}% of formulas compared\n"
+            ));
+        }
         for (cause, n) in &v.causes {
             out.push_str(&format!("  {n} {cause}\n"));
         }
@@ -473,6 +493,7 @@ struct Formula {
     sheet: usize,
     at: (u32, u32),
     refs: Vec<(usize, Area)>,
+    plain_reference: bool,
     volatile: bool,
 }
 
@@ -542,13 +563,16 @@ fn compare_formulas(
         for (&at, text) in cells {
             let upper = text.to_ascii_uppercase();
             let mut refs = Vec::new();
+            let mut plain_reference = false;
             if let Ok(expr) = formula::parse(text) {
+                plain_reference = matches!(expr, FormulaExpr::CellRef { .. });
                 references(&expr, index, &names, &mut refs);
             }
             formulas.push(Formula {
                 sheet: index,
                 at,
                 refs,
+                plain_reference,
                 volatile: VOLATILE.iter().any(|f| upper.contains(f)),
             });
         }
@@ -609,6 +633,14 @@ fn compare_formulas(
             "unsupported"
         } else if close {
             "rounding"
+        } else if f.plain_reference
+            && f.refs
+                .iter()
+                .any(|&(s, ((row, col), _))| !sheets[s].formulas.contains_key(&(row, col)))
+        {
+            // A bare reference to a constant can only differ if the file was
+            // saved without being recalculated.
+            "stale"
         } else {
             "unexplained"
         };
@@ -933,6 +965,11 @@ pub fn to_html(entries: &[Entry]) -> String {
                 "<p>{} formulas compared with Excel's saved values, {} differ, {} not checked.</p>\n",
                 v.compared, v.mismatched, v.not_checked
             ));
+            if let Some((matched, covered)) = v.rates() {
+                out.push_str(&format!(
+                    "<p>{matched:.2}% of compared formulas match; {covered:.2}% of formulas compared.</p>\n"
+                ));
+            }
             if let Some(o) = &v.output {
                 out.push_str(&format!(
                     "<p>Macro output: {} cells compared, {} differ.</p>\n",

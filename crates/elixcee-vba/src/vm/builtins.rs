@@ -52,6 +52,32 @@ impl<X: Backend> Engine<X> {
                 Variant::Integer(2)
             });
         }
+        // `TypeName(CInt(x))` names the type of the conversion, which the
+        // value itself does not carry.
+        if name == "typename"
+            && self.vba.excel_compat
+            && let [Expr::FuncCall { name: function, .. }] = args
+            && !self.vba.user_funcs.contains_key(function)
+        {
+            let converted = match function.as_str() {
+                "cbyte" => Some("Byte"),
+                "cint" => Some("Integer"),
+                "csng" => Some("Single"),
+                _ => None,
+            };
+            if let Some(converted) = converted {
+                // The conversion still runs, for its own errors.
+                self.eval_expr(&args[0])?;
+                return Ok(Variant::Str(converted.into()));
+            }
+        }
+        if name == "typename"
+            && self.vba.excel_compat
+            && let [Expr::Var(var)] = args
+            && self.vba.typed_locals.get(var) == Some(&ScalarType::Date)
+        {
+            return Ok(Variant::Str("Date".into()));
+        }
         // A variable declared `As Integer` reports its declared type.
         if name == "typename"
             && let [Expr::Var(var)] = args

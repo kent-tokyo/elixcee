@@ -139,6 +139,19 @@ pub(crate) fn approximate_match(
     best
 }
 
+/// The fourth argument of VLOOKUP and HLOOKUP: whether the match is exact.
+/// An error in it is the result.
+fn lookup_exact(args: &[FormulaExpr], cells: &CellMap) -> Result<Result<bool, Variant>, String> {
+    if args.len() < 4 {
+        return Ok(Ok(false));
+    }
+    let value = evaluate(&args[3], cells)?;
+    if let Variant::Error(_) = value {
+        return Ok(Err(value));
+    }
+    Ok(Ok(!is_truthy(&value)))
+}
+
 pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("VLOOKUP requires 3 or 4 arguments".into());
@@ -147,15 +160,28 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         return with_materialized_table(args, 1, cells, func_vlookup);
     }
     let key = evaluate(&args[0], cells)?;
+    if let Variant::Error(_) = key {
+        return Ok(key);
+    }
     let (c1, r1, c2, r2) = require_range(&args[1], "VLOOKUP")?;
-    let col_n = match lookup_mode(&evaluate(&args[2], cells)?) {
-        Ok(value) => i64::from(value),
-        Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+    let exact = match lookup_exact(args, cells)? {
+        Ok(exact) => exact,
+        Err(error) => return Ok(error),
     };
-    let exact = if args.len() == 4 {
-        !is_truthy(&evaluate(&args[3], cells)?)
-    } else {
-        false
+    let col_n = match evaluate(&args[2], cells)? {
+        Variant::Error(_) => return Ok(Variant::Error(ExcelError::Ref)),
+        // A fraction of a column or row number is dropped.
+        value => match to_float(&value) {
+            Ok(number) if number.is_finite() => number.floor() as i64,
+            _ => return Ok(Variant::Error(ExcelError::Value)),
+        },
+    };
+    let key = match key {
+        // A blank lookup value is never found by an exact match, and is 0 in
+        // an approximate one.
+        Variant::Empty if exact => return Ok(Variant::Error(ExcelError::NA)),
+        Variant::Empty => Variant::Integer(0),
+        key => key,
     };
     // A missing key takes precedence over an out-of-bounds return index.
     let value_at = |row| {
@@ -214,15 +240,26 @@ pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         return with_materialized_table(args, 1, cells, func_hlookup);
     }
     let key = evaluate(&args[0], cells)?;
+    if let Variant::Error(_) = key {
+        return Ok(key);
+    }
     let (c1, r1, c2, r2) = require_range(&args[1], "HLOOKUP")?;
-    let row_n = match lookup_mode(&evaluate(&args[2], cells)?) {
-        Ok(value) => i64::from(value),
-        Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+    let exact = match lookup_exact(args, cells)? {
+        Ok(exact) => exact,
+        Err(error) => return Ok(error),
     };
-    let exact = if args.len() == 4 {
-        !is_truthy(&evaluate(&args[3], cells)?)
-    } else {
-        false
+    let row_n = match evaluate(&args[2], cells)? {
+        Variant::Error(_) => return Ok(Variant::Error(ExcelError::Ref)),
+        // A fraction of a column or row number is dropped.
+        value => match to_float(&value) {
+            Ok(number) if number.is_finite() => number.floor() as i64,
+            _ => return Ok(Variant::Error(ExcelError::Value)),
+        },
+    };
+    let key = match key {
+        Variant::Empty if exact => return Ok(Variant::Error(ExcelError::NA)),
+        Variant::Empty => Variant::Integer(0),
+        key => key,
     };
     let value_at = |col| {
         if row_n <= 0 {
@@ -464,6 +501,13 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         None => vals,
     };
 
+    // With -1 Excel still finds a wildcard match, whatever the order.
+    if mtype == -1
+        && matches!(&key, Variant::Str(s) if s.contains(['*', '?']))
+        && let Some(index) = vals.iter().position(matches_exactly)
+    {
+        return Ok(found(Some(index)));
+    }
     let past = match mtype {
         1 => Ordering::Greater,
         _ => Ordering::Less,
@@ -847,6 +891,10 @@ pub(super) enum ParsedCriteria {
     CompNum(CompOp, f64),    // ">5", ">=3": numeric comparison
     CompStr(CompOp, String), // ">b": case-insensitive text comparison
     NotWildcard(String),     // "<>a*"
+    Blank,                   // "=": truly empty cells only
+    NonBlank,                // "<>": anything that is not empty
+    Never,                   // "<", ">=" and so on with nothing after
+    CompBool(CompOp, bool),  // "<TRUE": booleans compare with booleans
 }
 
 pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
@@ -873,6 +921,23 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
     } else {
         (None, s.as_str())
     };
+    if rest.is_empty() {
+        match op {
+            Some(CompOp::Ne) => return ParsedCriteria::NonBlank,
+            Some(_) => return ParsedCriteria::Never,
+            None if s.starts_with('=') => return ParsedCriteria::Blank,
+            None => {}
+        }
+    }
+    if let Some(op) = op
+        && let Some(wanted) = match rest.to_ascii_uppercase().as_str() {
+            "TRUE" => Some(true),
+            "FALSE" => Some(false),
+            _ => None,
+        }
+    {
+        return ParsedCriteria::CompBool(op, wanted);
+    }
     match op {
         Some(CompOp::Ne) => {
             // "<>abc" → string inequality; "<>5" → numeric inequality
@@ -905,7 +970,23 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
 
 pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
     match crit {
+        ParsedCriteria::Direct(Variant::Error(wanted)) => {
+            matches!(val, Variant::Error(e) if e == wanted)
+        }
         ParsedCriteria::Direct(v) => variant_eq(val, v),
+        ParsedCriteria::Blank => matches!(val, Variant::Empty),
+        ParsedCriteria::NonBlank => !matches!(val, Variant::Empty),
+        ParsedCriteria::Never => false,
+        ParsedCriteria::CompBool(op, wanted) => match val {
+            Variant::Boolean(b) => match op {
+                CompOp::Gt => b > wanted,
+                CompOp::Ge => b >= wanted,
+                CompOp::Lt => b < wanted,
+                CompOp::Le => b <= wanted,
+                CompOp::Ne => b != wanted,
+            },
+            _ => false,
+        },
         ParsedCriteria::EqNum(v) => match val {
             Variant::Str(s) => s
                 .trim()

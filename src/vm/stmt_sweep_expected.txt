@@ -5,8 +5,8 @@
 4: OK 5
 5: OK sheet1
 6: OK 1
-7: OK $A$1 | $B$1 | $A$2 | $B$2
-8: OK $A$1 | $B$1 | $A$2 | $B$2
+7: OK $A$1:$B$1 | $A$2:$B$2
+8: OK $A$1:$A$2 | $B$1:$B$2
 9: ERR Range property 'areas' is not implemented []
 10: OK lt | le | ge | lt
 11: OK eq | list

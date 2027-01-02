@@ -173,6 +173,12 @@ pub(super) fn func_row(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         None => Ok(Variant::Integer(caller_cell().0 as i64)),
         Some(FormulaExpr::CellRef { row, .. }) => Ok(Variant::Integer(sheet_row(*row))),
         Some(FormulaExpr::Range { r1, .. }) => Ok(Variant::Integer(sheet_row(*r1))),
+        Some(FormulaExpr::FuncCall { name, args }) if name == "INDIRECT" => {
+            Ok(match super::lambda::indirect_target(args, cells)? {
+                Some((((r1, _), (r2, _)), _)) => Variant::Integer(i64::from(r1.min(r2))),
+                None => Variant::Error(ExcelError::Ref),
+            })
+        }
         Some(other) => {
             evaluate(other, cells)?;
             Ok(Variant::Integer(1))

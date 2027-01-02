@@ -25,8 +25,8 @@
 =AVERAGEA(A1:B8) => 0
 =MAXA(A1:B8) => 0
 =MINA(A1:B8) => 0
-=DEVSQ(A1:B8) => ERR DEVSQ: no numeric values
-=AVEDEV(A1:B8) => ERR AVEDEV: no numeric values
+=DEVSQ(A1:B8) => #NUM!
+=AVEDEV(A1:B8) => #NUM!
 =GEOMEAN(A1:B8) => ERR GEOMEAN: no numeric values
 =HARMEAN(A1:B8) => ERR HARMEAN: no numeric values
 =MEDIAN(A1:B8) => #NUM!
@@ -157,8 +157,8 @@
 =AVERAGEA(A1:A3&"") => 0
 =MAXA(A1:A3&"") => 0
 =MINA(A1:A3&"") => 0
-=DEVSQ(A1:A3&"") => ERR DEVSQ: no numeric values
-=AVEDEV(A1:A3&"") => ERR AVEDEV: no numeric values
+=DEVSQ(A1:A3&"") => #NUM!
+=AVEDEV(A1:A3&"") => #NUM!
 =GEOMEAN(A1:A3&"") => ERR GEOMEAN: no numeric values
 =HARMEAN(A1:A3&"") => ERR HARMEAN: no numeric values
 =MEDIAN(A1:A3&"") => #NUM!

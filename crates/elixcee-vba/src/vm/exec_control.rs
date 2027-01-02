@@ -109,6 +109,16 @@ impl<X: Backend> Engine<X> {
                     let values = X::excel_sheets_to_visit(self, Some(name))?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
+                // `For Each r In rng.Rows` over a Range variable.
+                ForEachSource::Expr(Expr::RecordGet { var: name, field })
+                    if matches!(field.as_str(), "rows" | "columns")
+                        && matches!(self.object_variable_ref(name), Some(ObjectRef::Range(_))) =>
+                {
+                    if let Some(ObjectRef::Range(range)) = self.object_variable_ref(name) {
+                        let values = range_line_objects(&range, field == "rows");
+                        self.run_dictionary_for_each(var, values, body)?;
+                    }
+                }
                 ForEachSource::Expr(source) if self.host_chain(source).is_some() => {
                     let chain = self.host_chain(source).expect("checked by the guard");
                     let object = X::eval_object_expr(self, &chain)?;

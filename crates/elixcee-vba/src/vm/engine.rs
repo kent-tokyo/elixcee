@@ -16,6 +16,40 @@ pub const DEFAULT_MAX_TRACE_EVENTS: usize = 4_096;
 
 /// Every cell of `range` as a one-cell Range, rows first, for `For Each`.
 #[doc(hidden)]
+/// The items of `For Each r In rng.Rows` / `.Columns`: one single-line Range
+/// per row or column of the first area, as Excel visits them.
+pub fn range_line_objects(range: &RangeRef, by_rows: bool) -> Vec<CollectionValue> {
+    let Some(&area) = range.areas.first() else {
+        return Vec::new();
+    };
+    let (start, end) = if by_rows {
+        (area.start_row, area.end_row)
+    } else {
+        (area.start_col, area.end_col)
+    };
+    (start..=end)
+        .map(|line| {
+            let rect = if by_rows {
+                Rect {
+                    start_row: line,
+                    end_row: line,
+                    ..area
+                }
+            } else {
+                Rect {
+                    start_col: line,
+                    end_col: line,
+                    ..area
+                }
+            };
+            CollectionValue::Object(ObjectRef::Range(RangeRef::single(
+                range.sheet.clone(),
+                rect,
+            )))
+        })
+        .collect()
+}
+
 pub fn range_cell_objects(range: &RangeRef) -> Result<Vec<CollectionValue>, String> {
     if range.cell_count() > 1_000_000 {
         return Err("For Each over more than 1,000,000 cells".to_string());

@@ -8,18 +8,20 @@ pub(super) fn func_upper(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 1 {
         return Err("UPPER requires 1 argument".into());
     }
-    Ok(Variant::Str(
-        crate::formula::cjk::excel_upper(&to_str(&evaluate(&args[0], cells)?)).into(),
-    ))
+    Ok(match evaluate(&args[0], cells)? {
+        error @ Variant::Error(_) => error,
+        value => Variant::Str(crate::formula::cjk::excel_upper(&to_str(&value)).into()),
+    })
 }
 
 pub(super) fn func_lower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LOWER requires 1 argument".into());
     }
-    Ok(Variant::Str(
-        crate::formula::cjk::excel_lower(&to_str(&evaluate(&args[0], cells)?)).into(),
-    ))
+    Ok(match evaluate(&args[0], cells)? {
+        error @ Variant::Error(_) => error,
+        value => Variant::Str(crate::formula::cjk::excel_lower(&to_str(&value)).into()),
+    })
 }
 
 pub(super) fn func_phonetic(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -563,7 +565,11 @@ pub(super) fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<V
             text.replace(&old as &str, &new as &str).into(),
         ));
     }
-    let instance = to_float(&evaluate(&args[3], cells)?)? as usize;
+    let instance = to_float(&evaluate(&args[3], cells)?)?;
+    if instance < 1.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let instance = instance as usize;
     let mut result = String::new();
     let mut count = 0usize;
     let mut search_from = 0usize;
@@ -855,7 +861,7 @@ pub(super) fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     if n < 0 {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    if text_too_long(text.len().saturating_mul(n as usize)) {
+    if text.chars().count().saturating_mul(n as usize) > 32_767 {
         return Ok(Variant::Error(ExcelError::Value));
     }
     Ok(Variant::Str(text.repeat(n as usize).into()))
