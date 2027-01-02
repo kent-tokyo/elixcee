@@ -2,7 +2,8 @@
 
 In a few places elixcee's VBA defaults differ from Excel. Excel-compatible mode
 follows Excel there. It is off by default in 1.x and planned as the default in
-2.0.
+2.0
+([conditions for 2.0.0](v2-release-criteria.md)).
 
 ## Turning it on
 
