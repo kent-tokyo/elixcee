@@ -20,6 +20,8 @@ const ELIXCEE_UNSUPPORTED_READ_TYPE = 'ELIXCEE_UNSUPPORTED_READ_TYPE';
 function toBytes(data, opts) {
   const o = opts || {};
   if (data instanceof Uint8Array) return data;
+  // What `write(wb, { type: 'array' })` returns, and what a Worker receives.
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (Array.isArray(data)) return Uint8Array.from(data);
   if (typeof data === 'string' && o.type === 'base64') {
     const bin = atob(data);

@@ -19,6 +19,14 @@ function format(fmt, v, opts) {
   return getWasmBridge().ssfFormat(fmt, v, opts, getTable());
 }
 
+// `format` for a list of values. Numbers (the usual case) cross into WASM once;
+// any other list is formatted one value at a time.
+function formatBatch(fmt, values, opts) {
+  const list = Array.from(values);
+  if (!list.every((v) => typeof v === 'number')) return list.map((v) => format(fmt, v, opts));
+  return JSON.parse(getWasmBridge().ssfFormatNumbers(fmt, Float64Array.from(list), opts, getTable()));
+}
+
 function load(fmt, idx) {
   const formats = getTable();
   let id = typeof idx === 'number' ? idx : +idx || -1;
@@ -42,6 +50,7 @@ function load(fmt, idx) {
 const SSF = {
   version: '0.11.2',
   format,
+  formatBatch,
   is_date: (fmt) => typeof fmt === 'string' && getWasmBridge().ssfIsDate(fmt),
   parse_date_code: (v, opts, b2) => getWasmBridge().ssfParseDateCode(+v, opts, !!b2),
   load,

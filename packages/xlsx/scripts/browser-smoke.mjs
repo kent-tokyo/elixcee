@@ -220,8 +220,19 @@ fs.writeFileSync(path.join(siteDir, 'index.html'), buildPage('./bundle.js'));
 
 step('3. serve it over real HTTP from node:http');
 const served = [];
+let onWorkerReport;
+const workerReport = new Promise((resolve) => (onWorkerReport = resolve));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 const server = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/report') {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      res.writeHead(204).end();
+      onWorkerReport(JSON.parse(body));
+    });
+    return;
+  }
   const urlPath = req.url === '/' ? '/index.html' : req.url.split('?')[0];
   const file = path.join(siteDir, path.normalize(urlPath).replace(/^(\.\.[/\\])+/, ''));
   let status = 200;
@@ -284,8 +295,6 @@ const dom = await new Promise((resolve, reject) => {
     settle(false, new Error(`browser exited without dumping a complete DOM; stdout was:\n${out.slice(0, 2000)}`))
   );
 });
-server.close();
-
 step('5. verify what the browser actually produced');
 const m = dom.match(/<pre id="result">([^<]*)<\/pre>/);
 if (!m) throw new Error('no #result element in the dumped DOM');
@@ -330,6 +339,75 @@ if (problems.length) {
   console.error(`\n[browser-smoke] FAIL:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   process.exit(1);
 }
+
+step('6. the same package inside a Web Worker');
+{
+  const fixtureB64 = fs.readFileSync(FIXTURE).toString('base64');
+  const entry = path.join(tmpDir, 'worker-entry.mjs');
+  fs.writeFileSync(
+    entry,
+    [
+      `import * as XLSX from '@elixcee/xlsx';`,
+      // Bytes in, bytes out: the ArrayBuffer is transferred both ways, as a page would do
+      // to keep a large workbook off its main thread.
+      `self.onmessage = (event) => {`,
+      `  const wb = XLSX.read(new Uint8Array(event.data));`,
+      `  const out = XLSX.write(wb, { type: 'array' });`,
+      `  const back = XLSX.read(out);`,
+      `  const csv = XLSX.utils.sheet_to_csv(back.Sheets[back.SheetNames[0]]).split('\\n')[0];`,
+      `  self.postMessage({ sheetNames: back.SheetNames, csvHead: csv, formatted: XLSX.SSF.formatBatch('0.00', [1.25, 2]) }, []);`,
+      `};`,
+    ].join('\n')
+  );
+  esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    conditions: ['browser'],
+    outfile: path.join(siteDir, 'worker.js'),
+  });
+  fs.writeFileSync(
+    path.join(siteDir, 'worker.html'),
+    `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><script type="module">
+const report = (body) => fetch('/report', { method: 'POST', body: JSON.stringify(body) });
+const worker = new Worker('./worker.js', { type: 'module' });
+worker.onerror = (e) => report({ error: e.message || 'worker failed to start' });
+worker.onmessage = (e) => report(e.data);
+const bytes = Uint8Array.from(atob('${fixtureB64}'), (c) => c.charCodeAt(0));
+worker.postMessage(bytes.buffer, [bytes.buffer]);
+</script>`
+  );
+  const child = spawn(
+    chrome,
+    [
+      '--headless=new',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      '--disable-gpu',
+      '--no-first-run',
+      '--disable-component-update',
+      '--disable-background-networking',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${path.join(tmpDir, 'chrome-profile-worker')}`,
+      `${url}worker.html`,
+    ],
+    { stdio: 'ignore' }
+  );
+  let timer;
+  const reply = await Promise.race([
+    workerReport,
+    new Promise((resolve) => (timer = setTimeout(() => resolve({ error: 'no reply within 60s' }), 60_000))),
+  ]);
+  clearTimeout(timer);
+  child.kill('SIGKILL');
+  console.log(`  ${JSON.stringify(reply)}`);
+  const expected = { sheetNames: ['source'], csvHead: 'Name,Amount,Active,Note', formatted: ['1.25', '2.00'] };
+  if (JSON.stringify(reply) !== JSON.stringify(expected)) {
+    console.error(`\n[browser-smoke] FAIL: unexpected reply from the worker: ${JSON.stringify(reply)}`);
+    process.exit(1);
+  }
+}
+server.close();
 
 console.log(
   `\n[browser-smoke] all checks passed in a real browser process (${execFileSync(chrome, ['--version'], {

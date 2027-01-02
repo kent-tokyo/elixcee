@@ -12,6 +12,7 @@ validation, raw samples, and limitations. The current source may be newer.
 | What about Java libraries? | [Java and JavaScript on Linux](release-1.11.0-2027-01-02.md#java-and-javascript-on-linux) | 1.11.0 |
 | What got faster since 1.3.2? | [VBA, recalculation and formats](release-1.11.0-2027-01-02.md#vba-recalculation-and-formats-by-version), [file operations](release-1.11.0-2027-01-02.md#file-operations-by-version) | 1.3.2, 1.10.0, 1.11.0 |
 | How does open-edit-save compare with ClosedXML and openpyxl? | [Open, edit, save and reopen](release-1.11.0-2027-01-02.md#open-edit-save-and-reopen) | 1.11.0 |
+| `@elixcee/xlsx`, SheetJS and ExcelJS on one file; `formatBatch`; WASM size | [JavaScript libraries](js-libraries-2027-01-02.md) | main, 2027-01-02 |
 | How does recalculation compare with LibreOffice? | [Recalculation](release-1.11.0-2027-01-02.md#recalculation-compared-with-libreoffice) | 1.11.0 |
 | How does it compare inside pandas? | [pandas](../pandas.md#speed) | 1.11.0 |
 | How does the MCP server compare? | [elixcee-mcp and excel-mcp-server](../mcp-comparison.md) | elixcee-mcp 0.1.15 |
