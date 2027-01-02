@@ -100,7 +100,11 @@ pub(super) fn func_weeknum(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     }
     let serial = to_float(&evaluate(&args[0], cells)?)? as i64;
     let return_type = if args.len() == 2 {
-        integer_mode_arg(to_float(&evaluate(&args[1], cells)?)?, "WEEKNUM")?
+        let mode = to_float(&evaluate(&args[1], cells)?)?;
+        if mode < 0.0 {
+            return Ok(Variant::Error(ExcelError::Num));
+        }
+        integer_mode_arg(mode, "WEEKNUM")?
     } else {
         1
     };

@@ -424,7 +424,10 @@ pub(super) fn func_rank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     if args.len() < 2 || args.len() > 3 {
         return Err("RANK requires 2 or 3 arguments".into());
     }
-    let num = to_float(&evaluate(&args[0], cells)?)?;
+    let num = match evaluate(&args[0], cells)? {
+        error @ Variant::Error(_) => return Ok(error),
+        value => to_float(&value)?,
+    };
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[1]) {
         if !sorted.contains(&num) {
             return Ok(Variant::Error(ExcelError::NA));

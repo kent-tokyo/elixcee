@@ -61,11 +61,9 @@ pub(super) fn db_row_matches_criteria(
             if matches!(crit, Variant::Empty) {
                 continue;
             } // blank criteria = match all
-            // Find the database column this criteria column corresponds to
+            // Find the database column this criteria column corresponds to;
+            // a criterion under a header naming none matches nothing.
             let header_name = to_str(&cell_val(cells, cr_r1, cr_col));
-            if header_name.is_empty() {
-                continue;
-            }
             // Locate the matching database column
             let db_col = match (db_c1..=db_c2).find(|&c| {
                 to_str(&cell_val(cells, db_header_row, c)).eq_ignore_ascii_case(&header_name)
@@ -77,7 +75,15 @@ pub(super) fn db_row_matches_criteria(
                 }
             };
             let data_val = cell_val(cells, data_row, db_col);
-            if !matches_criteria(&data_val, &crit) {
+            // A criterion that is the empty string (a formula such as `=""`)
+            // matches any text, but not a blank cell.
+            let matched = match &crit {
+                Variant::Str(text) if text.is_empty() => {
+                    matches!(&data_val, Variant::Str(_))
+                }
+                _ => matches_criteria(&data_val, &crit),
+            };
+            if !matched {
                 row_match = false;
                 break;
             }
@@ -98,7 +104,7 @@ pub(super) fn func_dget(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let field_val = evaluate(&args[1], cells)?;
     let field_col = resolve_db_field(&field_val, cells, db_c1, db_c2, db_r1)?;
     if field_col > db_c2 {
-        return Ok(Variant::Error(ExcelError::Ref));
+        return Ok(Variant::Error(ExcelError::Value));
     }
 
     let (cr_c1, cr_r1, cr_c2, cr_r2) = require_range(&args[2], "DGET")?;
@@ -108,7 +114,13 @@ pub(super) fn func_dget(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let mut matched: Vec<Variant> = vec![];
     for row in (db_r1 + 1)..=db_r2 {
         if db_row_matches_criteria(cells, row, db_range, criteria_range) {
-            matched.push(cell_val(cells, row, field_col));
+            let value = cell_val(cells, row, field_col);
+            // Records whose field is blank do not count.
+            if !matches!(&value, Variant::Empty)
+                && !matches!(&value, Variant::Str(s) if s.is_empty())
+            {
+                matched.push(value);
+            }
         }
     }
 

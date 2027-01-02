@@ -304,8 +304,9 @@ pub(super) fn func_t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, S
     if args.len() != 1 {
         return Err("T requires 1 argument".into());
     }
-    match evaluate(&args[0], cells)? {
+    match evaluate(&args[0], cells).unwrap_or(Variant::Empty) {
         Variant::Str(text) => Ok(Variant::Str(text)),
+        Variant::Error(error) => Ok(Variant::Error(error)),
         _ => Ok(Variant::Str(String::new().into())),
     }
 }
@@ -461,7 +462,21 @@ pub(super) fn func_fixed(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     } else {
         2
     };
-    let no_commas = args.len() == 3 && is_truthy(&evaluate(&args[2], cells)?);
+    let no_commas = if args.len() == 3 {
+        match evaluate(&args[2], cells)? {
+            // Text that is neither a number nor TRUE/FALSE is not a logical.
+            Variant::Str(text)
+                if text.trim().parse::<f64>().is_err()
+                    && !text.eq_ignore_ascii_case("true")
+                    && !text.eq_ignore_ascii_case("false") =>
+            {
+                return Ok(Variant::Error(ExcelError::Value));
+            }
+            value => is_truthy(&value),
+        }
+    } else {
+        false
+    };
     fixed_number(value, decimals, no_commas).map(|text| Variant::Str(text.into()))
 }
 
@@ -480,11 +495,13 @@ pub(super) fn func_dollar(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     };
     let magnitude =
         fixed_number(value.abs(), decimals, false).map_err(|e| format!("DOLLAR: {e}"))?;
-    let sign = if value < 0.0 { "-" } else { "" };
     let text = if japanese {
+        let sign = if value < 0.0 { "-" } else { "" };
         format!("¥{sign}{magnitude}")
+    } else if value < 0.0 {
+        format!("(${magnitude})")
     } else {
-        format!("{sign}${magnitude}")
+        format!("${magnitude}")
     };
     Ok(Variant::Str(text.into()))
 }

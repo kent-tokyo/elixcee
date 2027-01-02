@@ -2199,10 +2199,8 @@ fn test_lookup_xmatch() {
         calc("=LOOKUP(2,A1:A3,B1:B2)", &c),
         Variant::Error(ExcelError::Value)
     );
-    assert_eq!(
-        calc("=LOOKUP(2,A1:A3,B1:D1)", &c),
-        Variant::Error(ExcelError::Value)
-    );
+    // The result vector may run across while the lookup vector runs down.
+    assert_eq!(calc("=LOOKUP(1,A1:A3,B1:D1)", &c), Variant::Str("one".into()));
     assert_eq!(calc("=XMATCH(2,A1:A3,0)", &c), Variant::Integer(2));
     assert_eq!(calc("=XMATCH(2,A1:A3)", &c), Variant::Integer(2));
     assert_eq!(calc("=XMATCH(\"t*\",B1:B3,2)", &c), Variant::Integer(2));
@@ -6209,7 +6207,7 @@ fn test_text_and_base_conversion_functions() {
     );
     assert_eq!(
         calc("=DOLLAR(-1234.5,2)", &cells),
-        Variant::Str("-$1,234.50".into())
+        Variant::Str("($1,234.50)".into())
     );
     assert_eq!(calc("=BASE(255,16,4)", &cells), Variant::Str("00FF".into()));
     assert_eq!(calc("=DECIMAL(\"FF\",16)", &cells), Variant::Integer(255));

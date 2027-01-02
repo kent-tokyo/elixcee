@@ -146,6 +146,10 @@ fn lookup_exact(args: &[FormulaExpr], cells: &CellMap) -> Result<Result<bool, Va
         return Ok(Ok(false));
     }
     let value = evaluate(&args[3], cells)?;
+    // Text in the cell the argument points at is not a logical.
+    if matches!(value, Variant::Str(_)) && matches!(args[3], FormulaExpr::CellRef { .. }) {
+        return Ok(Err(Variant::Error(ExcelError::Value)));
+    }
     if let Variant::Error(_) = value {
         return Ok(Err(value));
     }
@@ -938,10 +942,15 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
     {
         return ParsedCriteria::CompBool(op, wanted);
     }
+    // "3%" in a criterion is the number 0.03.
+    let number = |text: &str| match text.strip_suffix('%') {
+        Some(percent) => percent.trim().parse::<f64>().map(|n| n / 100.0),
+        None => text.parse::<f64>(),
+    };
     match op {
         Some(CompOp::Ne) => {
             // "<>abc" → string inequality; "<>5" → numeric inequality
-            if let Ok(n) = rest.parse::<f64>() {
+            if let Ok(n) = number(rest) {
                 ParsedCriteria::CompNum(CompOp::Ne, n)
             } else {
                 if rest.contains('*') || rest.contains('?') {
@@ -951,7 +960,7 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
                 }
             }
         }
-        Some(op) => match rest.parse::<f64>() {
+        Some(op) => match number(rest) {
             Ok(n) => ParsedCriteria::CompNum(op, n),
             // ">b" compares text cells with the text, as Excel does
             Err(_) => ParsedCriteria::CompStr(op, rest.to_uppercase()),
@@ -959,7 +968,7 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
         None => {
             if rest.contains('*') || rest.contains('?') {
                 ParsedCriteria::Wildcard(rest.to_uppercase())
-            } else if let Ok(n) = rest.parse::<f64>() {
+            } else if let Ok(n) = number(rest) {
                 ParsedCriteria::EqNum(as_integer_if_whole(n))
             } else {
                 ParsedCriteria::EqStr(rest.to_string())
@@ -973,11 +982,15 @@ pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
         ParsedCriteria::Direct(Variant::Error(wanted)) => {
             matches!(val, Variant::Error(e) if e == wanted)
         }
+        ParsedCriteria::Direct(Variant::Boolean(wanted)) => {
+            matches!(val, Variant::Boolean(b) if b == wanted)
+        }
         ParsedCriteria::Direct(v) => variant_eq(val, v),
         ParsedCriteria::Blank => matches!(val, Variant::Empty),
         ParsedCriteria::NonBlank => !matches!(val, Variant::Empty),
         ParsedCriteria::Never => false,
         ParsedCriteria::CompBool(op, wanted) => match val {
+            // "<>TRUE" also counts every cell that is not a boolean.
             Variant::Boolean(b) => match op {
                 CompOp::Gt => b > wanted,
                 CompOp::Ge => b >= wanted,
@@ -985,7 +998,7 @@ pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
                 CompOp::Le => b <= wanted,
                 CompOp::Ne => b != wanted,
             },
-            _ => false,
+            _ => matches!(op, CompOp::Ne),
         },
         ParsedCriteria::EqNum(v) => match val {
             Variant::Str(s) => s
