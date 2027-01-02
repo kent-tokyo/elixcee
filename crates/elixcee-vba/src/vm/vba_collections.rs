@@ -152,7 +152,11 @@ impl<X: Backend> Engine<X> {
             other => {
                 let one_based = to_f64(other)? as i64;
                 if one_based < 1 || one_based as usize > collection.items.len() {
-                    return Err(COLLECTION_INVALID_INDEX.to_string());
+                    // Excel for Mac: 9 past the end, 5 otherwise.
+                    if collection.items.is_empty() || one_based < 1 {
+                        return Err(COLLECTION_INVALID_INDEX.to_string());
+                    }
+                    return Err("Subscript out of range".to_string());
                 }
                 Ok(one_based as usize - 1)
             }

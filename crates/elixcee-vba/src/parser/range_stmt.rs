@@ -153,9 +153,12 @@ impl Parser {
             "copy" => {
                 // Optional: Destination:=Range("dst") — a bare `.Copy` (no
                 // Destination) only populates the clipboard (Milestone B6b).
-                let dst = if self.is_ident("destination") {
+                let named = self.is_ident("destination");
+                if named {
                     self.advance();
                     self.expect_tok(Tok::ColonEq)?;
+                }
+                let dst = if named || (self.is_ident("range") && *self.peek_at(1) == Tok::LParen) {
                     self.expect_ident("range")?;
                     self.expect_tok(Tok::LParen)?;
                     let d = self.consume_range_addr()?;

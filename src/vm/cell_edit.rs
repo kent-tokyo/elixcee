@@ -36,7 +36,9 @@ impl Vm {
         if self.write_as_formula(sheet, Rect::cell(row, col), &value)? {
             return Ok(());
         }
-        let value = self.cell_input(&value).unwrap_or(value);
+        let value = self
+            .cell_input(sheet, Rect::cell(row, col), &value)
+            .unwrap_or(value);
         let value = self.keep_currency(sheet, row, col, value);
         let value = worksheet_scalar(value);
         self.record_cell_edit_history(
@@ -171,7 +173,7 @@ impl Vm {
         if self.write_as_formula(sheet, area, value)? {
             return Ok(());
         }
-        let typed = self.cell_input(value);
+        let typed = self.cell_input(sheet, area, value);
         let value = typed.as_ref().unwrap_or(value);
         let rounded = self.keep_currency_in(sheet, area, value);
         let value = rounded.as_ref().unwrap_or(value);
@@ -730,6 +732,9 @@ impl Vm {
         if !self.0.vba.excel_compat || self.0.vba.call_stack.is_empty() {
             return Ok(false);
         }
+        if self.cell_number_format_on_sheet(sheet, area.start_row, area.start_col) == Some("@") {
+            return Ok(false);
+        }
         let previous = std::mem::replace(&mut self.0.active_sheet, sheet.to_string());
         let result = self.fill_formula(area, formula);
         self.0.active_sheet = previous;
@@ -771,6 +776,10 @@ impl Vm {
         match value {
             Variant::Float(n) if currency => Variant::Currency((n * 10_000.0).round() as i64),
             Variant::Integer(n) if currency => Variant::Currency(n.saturating_mul(10_000)),
+            // A cell's number is a Double in Excel.
+            Variant::Integer(n) if self.0.vba.excel_compat && !self.0.vba.call_stack.is_empty() => {
+                Variant::Float(n as f64)
+            }
             other => other,
         }
     }

@@ -89,23 +89,62 @@ impl Vm {
         self.0.vba.excel_compat = enabled;
     }
 
-    /// The value a macro's write stores in a cell.
-    pub(super) fn cell_input(&self, value: &Variant) -> Option<Variant> {
+    /// The value a macro's write stores in the cells of `area`, when Excel
+    /// compatibility reads some of it as typed input. A cell formatted as
+    /// Text keeps what was written.
+    pub(super) fn cell_input(&self, sheet: &str, area: Rect, value: &Variant) -> Option<Variant> {
         if !self.0.vba.excel_compat || self.0.vba.call_stack.is_empty() {
             return None;
         }
         let today = unix_epoch_days() as i64 + 25569;
-        match value {
-            Variant::Str(text) => Some(excel_cell_input(text, self.0.vba.formula_locale, today)),
-            Variant::Array(items) => Some(Variant::Array(
-                items
-                    .iter()
-                    .map(|item| self.cell_input(item).unwrap_or_else(|| item.clone()))
-                    .collect::<Vec<_>>()
-                    .into(),
-            )),
-            _ => None,
+        let typed = |item: &Variant| match item {
+            Variant::Str(text) => excel_cell_input(text, self.0.vba.formula_locale, today),
+            other => other.clone(),
+        };
+        let values = match value {
+            Variant::Str(_) => std::slice::from_ref(value),
+            Variant::Array(items) => items.as_slice(),
+            _ => return None,
+        };
+        let text_cells: HashSet<(u32, u32)> = self
+            .0
+            .xl
+            .cell_number_formats
+            .get(sheet)
+            .into_iter()
+            .flatten()
+            .filter(|&(&(row, col), format)| {
+                format == "@"
+                    && (area.start_row..=area.end_row).contains(&row)
+                    && (area.start_col..=area.end_col).contains(&col)
+            })
+            .map(|(&at, _)| at)
+            .collect();
+        if text_cells.is_empty() {
+            return Some(match value {
+                Variant::Str(_) => typed(value),
+                _ => Variant::Array(values.iter().map(typed).collect::<Vec<_>>().into()),
+            });
         }
+        if matches!(value, Variant::Str(_))
+            && area.start_row == area.end_row
+            && area.start_col == area.end_col
+        {
+            return None;
+        }
+        // The Text cells keep the string, so each cell needs its own value.
+        let mut stored = Vec::new();
+        for row in area.start_row..=area.end_row {
+            for col in area.start_col..=area.end_col {
+                let item = &values[stored.len() % values.len()];
+                stored.push(if text_cells.contains(&(row, col)) {
+                    item.clone()
+                } else {
+                    typed(item)
+                });
+            }
+        }
+        Some(Variant::Array(stored.into()))
     }
 
     pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {

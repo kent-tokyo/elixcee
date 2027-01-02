@@ -185,6 +185,18 @@ fn month_and_year(text: &str) -> Option<i64> {
     Some(vba_days_from_ymd(year.parse().ok()?, index as i64 + 1, 1))
 }
 
+/// `"Jan 31, 2027"`.
+fn month_day_year(text: &str) -> Option<i64> {
+    let (month_day, year) = text.split_once(", ")?;
+    let (month, day) = month_day.split_once(' ')?;
+    let first = month_and_year(&format!("{month} {year}"))?;
+    let (year, month, _) = vba_ymd_from_days(first);
+    let day: i64 = day.parse().ok()?;
+    (1..=days_in_vba_month(year, month))
+        .contains(&day)
+        .then(|| first + day - 1)
+}
+
 /// What Excel stores when a macro assigns `text` to a cell: it reads the text
 /// as if it had been typed, so numbers, booleans and dates convert and a
 /// leading apostrophe keeps the rest as text. `today` is the VBA serial used
@@ -216,12 +228,15 @@ pub fn excel_cell_input(text: &str, _locale: formula::FormulaLocale, today: i64)
     if let Some(serial) = month_and_year(trimmed) {
         return Variant::Date(serial);
     }
+    if let Some(serial) = month_day_year(trimmed) {
+        return Variant::Date(serial);
+    }
     if trimmed.contains(['/', '-', ':']) && !trimmed.contains('年') {
         let mut date = trimmed.to_string();
-        let mut parts = trimmed.split('/');
+        let mut parts = trimmed.split(['/', '-']);
         if let (Some(month), Some(day), None) = (parts.next(), parts.next(), parts.next())
-            && month.len() <= 2
-            && day.len() <= 2
+            && (1..=2).contains(&month.len())
+            && (1..=2).contains(&day.len())
         {
             let year = vba_ymd_from_days(today).0;
             date = format!("{year}/{month}/{day}");
@@ -244,10 +259,33 @@ pub fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f
     if let Ok(value) = trimmed.parse::<f64>() {
         return value.is_finite().then_some(value);
     }
+    if let Some(value) = parse_radix_literal(trimmed) {
+        return Some(value);
+    }
     let value = normalize_vba_numeric(trimmed, locale)?
         .parse::<f64>()
         .ok()?;
     value.is_finite().then_some(value)
+}
+
+/// `"&H10"` and `"&O17"` as VBA converts them: up to 16 bits is an Integer
+/// and up to 32 bits a Long, so `"&HFFFF"` is -1.
+fn parse_radix_literal(text: &str) -> Option<f64> {
+    let rest = text.strip_prefix('&')?;
+    let radix = match rest.chars().next()? {
+        'h' | 'H' => 16,
+        'o' | 'O' => 8,
+        _ => return None,
+    };
+    let digits = &rest[1..];
+    if !digits.starts_with(|c: char| c.is_digit(radix)) {
+        return None;
+    }
+    let bits = u32::from_str_radix(digits, radix).ok()?;
+    Some(match u16::try_from(bits) {
+        Ok(short) => f64::from(short as i16),
+        Err(_) => f64::from(bits as i32),
+    })
 }
 
 fn normalize_vba_numeric(trimmed: &str, locale: formula::FormulaLocale) -> Option<String> {

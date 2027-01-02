@@ -208,6 +208,20 @@ impl<X: Backend> Engine<X> {
                         }
                     }
                 }
+                // A fixed array of a `Type` is a plain list from 0.
+                if let (Some(Variant::Array(items)), [index]) =
+                    (self.variables.get_mut(name), idx.as_slice())
+                {
+                    let len = items.len();
+                    let slot = usize::try_from(*index).ok().and_then(|i| items.get_mut(i));
+                    return match slot {
+                        Some(slot) => {
+                            *slot = v;
+                            Ok(())
+                        }
+                        None => Err(self.array_oob_error(name, *index, 0, len)),
+                    };
+                }
                 let bounds = match self.variables.get(name) {
                     Some(Variant::VbaArray(arr)) => arr.bounds.clone(),
                     _ => return Err(format!("'{}' is not an array", name)),

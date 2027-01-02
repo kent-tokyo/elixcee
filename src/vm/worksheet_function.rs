@@ -153,7 +153,11 @@ impl Vm {
         self.eval_formula_text_on(&sheet, &text)
     }
 
-    fn eval_formula_text_on(&mut self, sheet: &str, text: &str) -> Result<Variant, String> {
+    pub(super) fn eval_formula_text_on(
+        &mut self,
+        sheet: &str,
+        text: &str,
+    ) -> Result<Variant, String> {
         let expr = formula::parse(text)?;
         let sheet_number = self
             .0

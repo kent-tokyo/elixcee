@@ -14,11 +14,14 @@ import vba_oracle
 HERE = Path(__file__).resolve().parent
 CASES = HERE / "vba" / "business-cases.json"
 CASES_2 = HERE / "vba" / "business-cases-2.json"
+CASES_3 = HERE / "vba" / "business-cases-3.json"
 RESULTS = HERE / "results" / "vba-business-2026-12-28.jsonl"
 RESULTS_2 = HERE / "results" / "vba-business-2-2027-01-01.jsonl"
+RESULTS_3 = HERE / "results" / "vba-business-3-2027-01-02.jsonl"
 # Not recorded: `cdec` does not compile in Excel for Mac, and `gen_add_sheet`
-# counts the sheets of the runner's own host workbook.
-EXPECTED_CASES = 179 + 243
+# counts the sheets of the runner's own host workbook. `b3_num2_02` was recorded
+# by nobody: Excel stopped at a compile error.
+EXPECTED_CASES = 179 + 243 + 287
 
 # Differ in both modes.
 KNOWN = {
@@ -93,6 +96,102 @@ DEFAULT_ONLY |= {
     "month_end_6": "a cell keeps assigned text as text",
 }
 
+# The same in business-cases-3.json.
+KNOWN |= {
+    "b3_formula_07": "Excel for Mac answers #NAME? for this function",
+    "b3_formula_08": "Excel for Mac answers #NAME? for this function",
+    "b3_formula_18": "Excel for Mac answers #NAME? for this function",
+    "b3_cellf_02": "Excel for Mac answers #NAME? for this function",
+    "b3_cellf_03": "Excel for Mac answers #NAME? for this function",
+    "b3_table_10": "recorded with cells left over from the previous case",
+    "b3_type_03": "Excel for Mac cuts TypeName(Array()) to 'V()'",
+    "b3_text2_02": "Excel for Mac returns '___' for accented text in a case's source",
+    "b3_type_02": "TypeName(Range(\"A1\")) sees the value, not the Range",
+    "b3_assignerr_06": "a Date variable that was never assigned is Empty",
+    "b3_err_13": "Integer literals are not multiplied as Integers",
+    "b3_arr_06": "a small integer literal is a Long",
+    "b3_assign_05": "\"$5\" does not give the cell a currency format",
+}
+DEFAULT_ONLY |= {
+    "b3_text_00": "differs from Excel with the 1.x defaults",
+    "b3_text_02": "differs from Excel with the 1.x defaults",
+    "b3_text_03": "differs from Excel with the 1.x defaults",
+    "b3_text_10": "differs from Excel with the 1.x defaults",
+    "b3_text_11": "differs from Excel with the 1.x defaults",
+    "b3_text_12": "differs from Excel with the 1.x defaults",
+    "b3_num_09": "differs from Excel with the 1.x defaults",
+    "b3_date_04": "differs from Excel with the 1.x defaults",
+    "b3_date_06": "differs from Excel with the 1.x defaults",
+    "b3_aging_0": "differs from Excel with the 1.x defaults",
+    "b3_aging_3": "differs from Excel with the 1.x defaults",
+    "b3_table_21": "differs from Excel with the 1.x defaults",
+    "b3_type_04": "differs from Excel with the 1.x defaults",
+    "b3_decl_04": "differs from Excel with the 1.x defaults",
+    "b3_decl_06": "differs from Excel with the 1.x defaults",
+    "b3_decl_07": "differs from Excel with the 1.x defaults",
+    "b3_decl_09": "differs from Excel with the 1.x defaults",
+    "b3_decl_10": "differs from Excel with the 1.x defaults",
+    "b3_err_09": "differs from Excel with the 1.x defaults",
+    "b3_err_17": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_0": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_1": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_2": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_3": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_4": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_5": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_6": "differs from Excel with the 1.x defaults",
+    "b3_numfmt_7": "differs from Excel with the 1.x defaults",
+    "b3_assign_00": "differs from Excel with the 1.x defaults",
+    "b3_assign_01": "differs from Excel with the 1.x defaults",
+    "b3_assign_02": "differs from Excel with the 1.x defaults",
+    "b3_assign_03": "differs from Excel with the 1.x defaults",
+    "b3_assign_04": "differs from Excel with the 1.x defaults",
+    "b3_assign_06": "differs from Excel with the 1.x defaults",
+    "b3_assign_07": "differs from Excel with the 1.x defaults",
+    "b3_assign_08": "differs from Excel with the 1.x defaults",
+    "b3_assign_09": "differs from Excel with the 1.x defaults",
+    "b3_assign_10": "differs from Excel with the 1.x defaults",
+    "b3_assign_11": "differs from Excel with the 1.x defaults",
+    "b3_text2_00": "differs from Excel with the 1.x defaults",
+    "b3_text2_03": "differs from Excel with the 1.x defaults",
+    "b3_text2_04": "differs from Excel with the 1.x defaults",
+    "b3_num2_01": "differs from Excel with the 1.x defaults",
+    "b3_num2_03": "differs from Excel with the 1.x defaults",
+    "b3_coerce_0": "differs from Excel with the 1.x defaults",
+    "b3_coerce_1": "differs from Excel with the 1.x defaults",
+    "b3_coerce_2": "differs from Excel with the 1.x defaults",
+    "b3_coerce_3": "differs from Excel with the 1.x defaults",
+    "b3_coerce_4": "differs from Excel with the 1.x defaults",
+    "b3_coerce_5": "differs from Excel with the 1.x defaults",
+    "b3_coerce_7": "differs from Excel with the 1.x defaults",
+    "b3_invoice_0": "differs from Excel with the 1.x defaults",
+    "b3_invoice_1": "differs from Excel with the 1.x defaults",
+    "b3_invoice_2": "differs from Excel with the 1.x defaults",
+    "b3_invoice_3": "differs from Excel with the 1.x defaults",
+    "b3_invoice_4": "differs from Excel with the 1.x defaults",
+    "b3_invoice_5": "differs from Excel with the 1.x defaults",
+    "b3_invoice_6": "differs from Excel with the 1.x defaults",
+    "b3_invoice_7": "differs from Excel with the 1.x defaults",
+    "b3_cellf_00": "differs from Excel with the 1.x defaults",
+    "b3_cellf_01": "differs from Excel with the 1.x defaults",
+    "b3_cellf_04": "differs from Excel with the 1.x defaults",
+    "b3_cellf_05": "differs from Excel with the 1.x defaults",
+    "b3_cellf_06": "differs from Excel with the 1.x defaults",
+    "b3_cellf_07": "differs from Excel with the 1.x defaults",
+    "b3_cellf_08": "differs from Excel with the 1.x defaults",
+    "b3_cellf_09": "differs from Excel with the 1.x defaults",
+    "b3_cellf_10": "differs from Excel with the 1.x defaults",
+    "b3_cellf_11": "differs from Excel with the 1.x defaults",
+    "b3_cellf_12": "differs from Excel with the 1.x defaults",
+    "b3_cellf_13": "differs from Excel with the 1.x defaults",
+    "b3_cellf_14": "differs from Excel with the 1.x defaults",
+    "b3_cellf_15": "differs from Excel with the 1.x defaults",
+    "b3_cellf_16": "differs from Excel with the 1.x defaults",
+    "b3_cellf_17": "differs from Excel with the 1.x defaults",
+    "b3_cellf_18": "differs from Excel with the 1.x defaults",
+    "b3_cellf_19": "differs from Excel with the 1.x defaults",
+}
+
 
 def expected_outcome(row):
     """Excel's outcome, with dates typed without a year moved to this year.
@@ -115,11 +214,11 @@ def expected_outcome(row):
 def main():
     cases = {
         case["id"]: case
-        for path in (CASES, CASES_2)
+        for path in (CASES, CASES_2, CASES_3)
         for case in vba_oracle.load_cases(path)
     }
     observations = []
-    for path in (RESULTS, RESULTS_2):
+    for path in (RESULTS, RESULTS_2, RESULTS_3):
         header, *rows = [
             json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
         ]

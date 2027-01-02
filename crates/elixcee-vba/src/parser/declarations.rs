@@ -105,6 +105,7 @@ impl Parser {
                     && !self.is_ident("function")
                     && !self.is_ident("property")
                     && !self.is_ident("type")
+                    && !self.is_ident("enum")
                     && !self.is_ident("event")
                 {
                     // A plain `Public x As Long`/`Static y` etc.
@@ -137,6 +138,8 @@ impl Parser {
                 events.push(self.parse_event(access)?);
             } else if self.is_ident("type") {
                 type_defs.push(self.parse_type_def()?);
+            } else if self.is_ident("enum") {
+                self.parse_enum(access, &mut module_constants)?;
             } else if self.is_ident("implements") {
                 self.advance();
                 implements.push(self.consume_ident()?);
@@ -237,6 +240,49 @@ impl Parser {
     /// True when `name` holds a record of this module.
     pub(super) fn is_record_name(&self, name: &str) -> bool {
         self.record_names.contains(&name.to_ascii_lowercase())
+    }
+
+    /// `Enum Name ... End Enum`: each member is a constant, one more than the
+    /// member before it unless it says otherwise.
+    fn parse_enum(
+        &mut self,
+        access: AccessModifier,
+        constants: &mut Vec<ConstDef>,
+    ) -> Result<(), String> {
+        self.skip_to_eol();
+        let mut previous: Option<String> = None;
+        while *self.peek() != Tok::Eof {
+            if *self.peek() == Tok::Newline {
+                self.advance();
+                continue;
+            }
+            if self.is_ident("end") && self.is_ident_at(1, "enum") {
+                self.skip_to_eol();
+                return Ok(());
+            }
+            let name = self.consume_ident()?.to_lowercase();
+            let value = if *self.peek() == Tok::Eq {
+                self.advance();
+                self.parse_expr()?
+            } else if let Some(previous) = previous.take() {
+                Expr::BinOp {
+                    op: VbaBinOp::Add,
+                    lhs: Box::new(Expr::Var(previous)),
+                    rhs: Box::new(Expr::Integer(1)),
+                }
+            } else {
+                Expr::Integer(0)
+            };
+            self.skip_to_eol();
+            previous = Some(name.clone());
+            constants.push(ConstDef {
+                name,
+                type_name: None,
+                value,
+                access,
+            });
+        }
+        Err("Enum without End Enum".to_string())
     }
 
     pub(super) fn parse_module_const(
