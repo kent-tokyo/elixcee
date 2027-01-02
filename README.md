@@ -251,7 +251,9 @@ convert` calculate them, while the lighter readers (`read_values`, the CSV
 helpers) leave formula cells blank.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
-formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust
+formats, merges, sheet visibility) and saved as `.xlsx`, in every build. From
+Rust, `reader::WorkbookReader` reads any of these from memory or a path of any
+name, and `reader::rows::RowReader` streams `.xlsx` and `.xlsb` rows. Rust
 users reading Shift_JIS/GBK/Big5/EUC-KR text files or Excel 5.0/95 workbooks in
 those code pages enable the `legacy-formats` feature (the Python wheel and the
 CLI include it). CSV and TSV import and export is in

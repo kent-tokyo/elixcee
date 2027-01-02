@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- `elixcee::reader::WorkbookReader`: read `.xls`, `.xlsb`, `.ods` and every other supported format from memory or from a path of any name (non-UTF-8 names too), judged by content, with the workbook's `date1904` flag. `xls_code_page` overrides the code page of Excel 5.0/95 `.xls` files (#331).
+- `reader::rows::RowReader` and `rows::sheet_names` also read `.xlsb`, one row at a time (#331).
+
+### Fixed
+- `read_typed_values` returned dates 1462 days early for `.xls` and `.xlsb` workbooks in the 1904 date system, and `SheetValues::date1904()` was `false` for them (#329).
+- `.xlsb` files saved by Excel 2007 Beta 2 failed with `malformed BrtBundleSh record` (#330).
+
 ## [1.11.0] - 2027-01-01
 
 ### Added

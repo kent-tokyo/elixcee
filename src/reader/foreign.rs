@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
+use super::source::Source;
 use super::{
     Ev, ReadBudget, ReadOptions, SheetCell, WorkbookSheet, XmlIter, attr_get, num_to_cell,
     ods_date_serial, validate_sheet_model_within, validate_xml_budget_within, xml_unescape_cow,
@@ -53,16 +54,16 @@ pub(crate) fn encrypted_workbook_error(path: &str) -> String {
     )
 }
 
-/// Whether `path` starts like a ZIP archive.
-pub(crate) fn starts_like_zip(path: &str) -> Result<bool, String> {
-    let head = read_head(path, 4)?;
+/// Whether `source` starts like a ZIP archive.
+pub(crate) fn starts_like_zip(source: &Source<'_>) -> Result<bool, String> {
+    let head = read_head(source, 4)?;
     Ok(ZIP_MAGIC.iter().any(|magic| head.starts_with(magic)))
 }
 
 /// For readers that only accept OOXML packages: `Ok(())` for a ZIP file,
 /// otherwise the error naming what the file is.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn require_zip_package(path: &str) -> Result<(), String> {
+pub(crate) fn require_zip_package(path: &Source<'_>) -> Result<(), String> {
     if starts_like_zip(path)? {
         return Ok(());
     }
@@ -92,24 +93,25 @@ fn describe(format: SourceFormat) -> &'static str {
     }
 }
 
-fn read_head(path: &str, len: usize) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+fn read_head(source: &Source<'_>, len: usize) -> Result<Vec<u8>, String> {
     let mut head = Vec::with_capacity(len);
-    file.take(len as u64)
+    source
+        .open()?
+        .take(len as u64)
         .read_to_end(&mut head)
         .map_err(|e| e.to_string())?;
     Ok(head)
 }
 
-/// Judge the format of `path` from its content.
-pub(crate) fn detect(path: &str) -> Result<SourceFormat, String> {
-    let head = read_head(path, SNIFF_BYTES)?;
+/// Judge the format of `source` from its content.
+pub(crate) fn detect(source: &Source<'_>) -> Result<SourceFormat, String> {
+    let path = &source.to_string();
+    let head = read_head(source, SNIFF_BYTES)?;
     if head.is_empty() {
         return Err(format!("{path}: the file is empty"));
     }
     if ZIP_MAGIC.iter().any(|magic| head.starts_with(magic)) {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let archive = zip::ZipArchive::new(file).map_err(|e| format!("{path}: {e}"))?;
+        let archive = zip::ZipArchive::new(source.open()?).map_err(|e| format!("{path}: {e}"))?;
         return zip_format(&archive).ok_or_else(|| {
             format!(
                 "{path} is a ZIP archive but not a spreadsheet package \
@@ -118,7 +120,7 @@ pub(crate) fn detect(path: &str) -> Result<SourceFormat, String> {
         });
     }
     if head.starts_with(OLE_MAGIC) {
-        return ole_format(path);
+        return ole_format(source);
     }
     // BIFF2-4 files are a bare record stream starting with a BOF record
     // (0x0009, 0x0209 or 0x0409) whose length is 4..=16 bytes.
@@ -207,8 +209,9 @@ fn zip_format<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> Option<SourceForm
 }
 
 /// Classify an OLE compound file by the names of its streams.
-fn ole_format(path: &str) -> Result<SourceFormat, String> {
-    let names = ole_stream_names(path)?;
+fn ole_format(source: &Source<'_>) -> Result<SourceFormat, String> {
+    let path = &source.to_string();
+    let names = ole_stream_names(source)?;
     let has = |wanted: &str| names.iter().any(|name| name.eq_ignore_ascii_case(wanted));
     if has("EncryptedPackage") || has("EncryptionInfo") {
         return Err(encrypted_workbook_error(path));
@@ -226,8 +229,8 @@ fn ole_format(path: &str) -> Result<SourceFormat, String> {
 /// bytes and sector-aligned, so each starts at a multiple of 128: a UTF-16LE
 /// name of up to 31 characters, then its byte length (with the terminator)
 /// at offset 64 and the entry type (1 storage, 2 stream, 5 root) at 66.
-fn ole_stream_names(path: &str) -> Result<Vec<String>, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+fn ole_stream_names(source: &Source<'_>) -> Result<Vec<String>, String> {
+    let bytes = source.read()?;
     let mut names = Vec::new();
     for entry in bytes.as_chunks::<128>().0.iter().skip(4) {
         let name_len = u16::from_le_bytes([entry[64], entry[65]]) as usize;
@@ -322,18 +325,6 @@ fn decode_legacy_text(path: &str, _bytes: &[u8], declared: Option<&str>) -> Resu
     ))
 }
 
-pub(super) fn read_all(path: &str, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > budget.limits.max_zip_total_bytes {
-        return Err(format!(
-            "{path} is too large ({size} bytes; maximum is {})",
-            budget.limits.max_zip_total_bytes
-        ));
-    }
-    budget.charge(size, path)?;
-    std::fs::read(path).map_err(|e| e.to_string())
-}
-
 /// A sheet holding only values (and merges/number formats).
 pub(super) fn plain_sheet(
     name: String,
@@ -369,11 +360,10 @@ pub(super) fn plain_sheet(
 
 /// The sheet name for a single-sheet text or HTML file: its file stem, cut
 /// to Excel's 31 characters and without the characters Excel forbids.
-pub(super) fn sheet_name_from_path(path: &str) -> String {
-    let stem = std::path::Path::new(path)
+pub(super) fn sheet_name_from_path(path: &std::path::Path) -> String {
+    let stem = path
         .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Sheet1");
+        .map_or(Cow::Borrowed("Sheet1"), |stem| stem.to_string_lossy());
     let name: String = stem
         .chars()
         .filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
@@ -428,14 +418,13 @@ fn check_cells(
 /// A CSV/TSV/TXT file opened under its own name: `.tsv`/`.tab` are
 /// tab-separated, and values are typed as `elixcee convert` types them.
 pub(crate) fn read_delimited(
-    path: &str,
+    source: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
-    let tab = std::path::Path::new(path)
+    let tab = source
         .extension()
-        .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("tsv") || e.eq_ignore_ascii_case("tab"));
-    read_text_with(path, options, tab.then_some('\t'), file_field_cell)
+    read_text_with(source, options, tab.then_some('\t'), file_field_cell)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -457,18 +446,22 @@ fn file_field_cell(text: &str) -> Option<SheetCell> {
 }
 
 /// Delimited text saved under another format's name (`.xls` and the like).
-pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
-    read_text_with(path, options, None, typed_text_cell)
+pub(crate) fn read_text(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
+    read_text_with(source, options, None, typed_text_cell)
 }
 
 fn read_text_with(
-    path: &str,
+    source: &Source<'_>,
     options: &ReadOptions,
     delimiter: Option<char>,
     typed: fn(&str) -> Option<SheetCell>,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let text = decode_text(path, &bytes, None)?;
     let delimiter = delimiter.unwrap_or_else(|| guess_delimiter(&text));
     let mut cells = HashMap::new();
@@ -542,7 +535,7 @@ fn read_text_with(
         }
     }
     push(&mut cells, row, col, &mut field, field_was_quoted);
-    let name = sheet_name_from_path(path);
+    let name = source.sheet_name();
     check_cells(&name, &cells, &budget)?;
     Ok(vec![plain_sheet(name, cells, Vec::new(), HashMap::new())])
 }
@@ -562,13 +555,17 @@ fn guess_delimiter(text: &str) -> char {
 
 // ── HTML table ───────────────────────────────────────────────────────────────
 
-pub(crate) fn read_html(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+pub(crate) fn read_html(
+    source: &Source<'_>,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let declared = html_charset(&decode_head(&bytes[..bytes.len().min(SNIFF_BYTES)]));
     let text = decode_text(path, &bytes, declared.as_deref())?;
     let (cells, merges) = parse_html_tables(&text, &budget)?;
-    let name = sheet_name_from_path(path);
+    let name = source.sheet_name();
     check_cells(&name, &cells, &budget)?;
     Ok(vec![plain_sheet(name, cells, merges, HashMap::new())])
 }
@@ -859,11 +856,12 @@ fn collapse_whitespace(text: &str) -> String {
 // ── SpreadsheetML 2003 ───────────────────────────────────────────────────────
 
 pub(crate) fn read_spreadsheetml(
-    path: &str,
+    source: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let bytes = read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let bytes = source.read_all(&mut budget)?;
     let head = decode_head(&bytes[..bytes.len().min(SNIFF_BYTES)]);
     let declared = head
         .split_once("encoding=")
@@ -1158,10 +1156,10 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let path = path.to_str().unwrap();
         assert_eq!(
-            ole_stream_names(path).unwrap(),
+            ole_stream_names(&Source::path(path)).unwrap(),
             vec!["Root Entry".to_string(), "EncryptedPackage".to_string()]
         );
-        let error = detect(path).unwrap_err();
+        let error = detect(&Source::path(path)).unwrap_err();
         assert!(error.contains("password-protected"), "{error}");
         std::fs::remove_file(path).unwrap();
     }

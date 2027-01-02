@@ -1,5 +1,5 @@
-//! Forward-only row reader: one worksheet of an `.xlsx`/`.xlsm`, one row at a
-//! time, in memory bounded by the longest row rather than by the sheet.
+//! Forward-only row reader: one worksheet of an `.xlsx`/`.xlsm`/`.xlsb`, one
+//! row at a time, in memory bounded by the longest row rather than by the sheet.
 //!
 //! A worker thread owns the ZIP entry, inflates it and cuts it into `<row>`
 //! elements, which reach the caller in batches of up to 128 rows, a few
@@ -24,6 +24,7 @@ use std::sync::{
 use std::time::Duration;
 
 use super::fast_values::{FastCell, ScannedRows, format_id_is_date, scan_rows};
+use super::xlsb;
 use super::{
     Ev, ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, XmlIter, attr_get,
     parse_cell_ref, resolve_xlsx_target, validate_shared_string_refs,
@@ -111,6 +112,8 @@ pub(crate) struct RawRows {
     rows: Vec<(usize, usize, bool)>,
     /// Rows already handed out.
     next: usize,
+    /// The rows are `.xlsb` records, not XML.
+    binary: bool,
     /// `xml` as text (moved out of it) and its scanned rows, once
     /// [`RawRows::scan`] ran on valid UTF-8.
     scanned: Option<(String, ScannedRows)>,
@@ -120,6 +123,9 @@ impl RawRows {
     /// Run the byte scanner over the rows. A batch that is not UTF-8 stays as
     /// it is: the row to blame reports the error when its turn comes.
     fn scan(&mut self, shared_len: usize) {
+        if self.binary {
+            return;
+        }
         match String::from_utf8(std::mem::take(&mut self.xml)) {
             Ok(text) => {
                 let ranges = self.rows.iter().map(|&(start, end, _)| (start, end));
@@ -144,9 +150,15 @@ impl RawRows {
         shared: &SharedStrings,
         max_columns: usize,
         previous_row: u32,
+        formulas: bool,
         meta: &mut Vec<CellMeta>,
     ) -> Result<SheetRow, String> {
         meta.clear();
+        if self.binary {
+            let (start, end, _) = self.rows[index];
+            let row = &self.xml[start..end];
+            return xlsb::rows::decode_row(row, shared, max_columns, formulas, meta);
+        }
         if let Some((text, scanned)) = &self.scanned
             && let Some(row) = &scanned.rows[index]
         {
@@ -386,6 +398,21 @@ impl SharedStrings {
         })
     }
 
+    /// A table of `strings`, without the separate copy `list` keeps.
+    pub(crate) fn from_entries(strings: Vec<String>) -> Self {
+        let mut text = String::with_capacity(strings.iter().map(String::len).sum());
+        let mut ends = Vec::with_capacity(strings.len());
+        for entry in strings {
+            text.push_str(&entry);
+            ends.push(text.len());
+        }
+        Self {
+            text,
+            ends,
+            list: OnceLock::new(),
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.ends.len()
     }
@@ -443,7 +470,7 @@ fn open_package(path: &Path) -> Result<File, String> {
         .any(|magic| head.starts_with(magic))
     {
         match path.to_str() {
-            Some(text) => super::foreign::require_zip_package(text)?,
+            Some(text) => super::foreign::require_zip_package(&super::Source::path(text))?,
             None => {
                 return Err(format!(
                     "{} is not an Office Open XML package (.xlsx/.xlsm)",
@@ -484,12 +511,130 @@ fn sheet_names_within<R: Read + Seek>(
     let mut budget = ReadBudget::new(&options)?;
     budget.max_work_units = None;
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    if is_xlsb(&archive) {
+        validate_zip_listing(&mut archive, "xl/workbook.bin", &budget)?;
+        let package = xlsb::rows::package(&mut archive, &budget)?;
+        return Ok(package.sheets.into_iter().map(|(name, _)| name).collect());
+    }
     validate_zip_listing(&mut archive, "xl/workbook.xml", &budget)?;
     let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
     validate_workbook_sheet_elements(&workbook)?;
     let refs = xlsx_workbook_sheets(&workbook);
     validate_workbook_sheets_with(&refs, false)?;
     Ok(refs.into_iter().map(|r| r.0).collect())
+}
+
+/// What [`RowReader`] needs before it streams a worksheet.
+struct SheetPlan {
+    zip_path: String,
+    shared: SharedStrings,
+    styles: XlsxStyles,
+    date1904: bool,
+    sheet_names: Vec<String>,
+    binary: bool,
+}
+
+fn is_xlsb<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> bool {
+    zip_part_name(archive, "xl/workbook.xml").is_none()
+        && zip_part_name(archive, "xl/workbook.bin").is_some()
+}
+
+fn xlsx_plan<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    sheet: Option<&str>,
+    budget: &ReadBudget,
+) -> Result<SheetPlan, String> {
+    let workbook = zip_read_text_with_budget(archive, "xl/workbook.xml", budget)?;
+    validate_workbook_sheet_elements(&workbook)?;
+    let refs = xlsx_workbook_sheets(&workbook);
+    validate_workbook_sheets_with(&refs, false)?;
+    let rels_xml = zip_read_text_with_budget(archive, "xl/_rels/workbook.xml.rels", budget)?;
+    let rels = xlsx_worksheet_rels(&rels_xml)?;
+    let other_sheets = super::xlsx_non_worksheet_sheet_rels(&rels_xml);
+    let refs: Vec<_> = refs
+        .into_iter()
+        .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
+        .collect();
+    let chosen = match sheet {
+        Some(name) => pick_sheet(&refs, name).ok_or_else(|| format!("unknown sheet: {name}"))?,
+        None => refs
+            .first()
+            .ok_or_else(|| "Workbook has no sheets".to_string())?,
+    };
+    let target = rels
+        .get(&chosen.1)
+        .ok_or_else(|| format!("worksheet relationship is missing for {}", chosen.0))?;
+    let zip_path = worksheet_part(archive, target)?;
+    let shared = if zip_part_name(archive, "xl/sharedStrings.xml").is_some() {
+        let xml = zip_read_text_with_budget(archive, "xl/sharedStrings.xml", budget)?;
+        SharedStrings::from_xml(&xml, &budget.limits)?
+    } else {
+        SharedStrings::from(Vec::new())
+    };
+    let styles = match zip_part_name(archive, "xl/styles.xml") {
+        Some(name) => xlsx_styles(&zip_read_text_with_budget(archive, &name, budget)?),
+        None => XlsxStyles::default(),
+    };
+    Ok(SheetPlan {
+        zip_path,
+        shared,
+        styles,
+        date1904: xlsx_workbook_date1904(&workbook),
+        sheet_names: refs.into_iter().map(|r| r.0).collect(),
+        binary: false,
+    })
+}
+
+fn xlsb_plan<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    sheet: Option<&str>,
+    budget: &ReadBudget,
+) -> Result<SheetPlan, String> {
+    let package = xlsb::rows::package(archive, budget)?;
+    let refs: Vec<_> = package
+        .sheets
+        .into_iter()
+        .map(|(name, target)| (name, target, None, None))
+        .collect();
+    let chosen = match sheet {
+        Some(name) => pick_sheet(&refs, name).ok_or_else(|| format!("unknown sheet: {name}"))?,
+        None => refs
+            .first()
+            .ok_or_else(|| "Workbook has no sheets".to_string())?,
+    };
+    let zip_path = worksheet_part(archive, &chosen.1)?;
+    Ok(SheetPlan {
+        zip_path,
+        shared: xlsb::rows::shared_strings(archive, budget)?,
+        styles: xlsb::rows::styles(archive, budget)?,
+        date1904: package.date1904,
+        sheet_names: refs.into_iter().map(|r| r.0).collect(),
+        binary: true,
+    })
+}
+
+fn worksheet_part<R: Read + Seek>(
+    archive: &zip::ZipArchive<R>,
+    target: &str,
+) -> Result<String, String> {
+    let wanted = resolve_xlsx_target(target)?;
+    zip_part_name(archive, &wanted).ok_or_else(|| format!("worksheet part is missing: {wanted}"))
+}
+
+/// Cuts the worksheet stream into rows.
+enum Cutter<S: BufRead> {
+    Xml(RowScanner<RowInput<S>>),
+    Binary(xlsb::rows::Framer<S>),
+}
+
+impl<S: BufRead> Cutter<S> {
+    /// See [`RowScanner::next_row_into`].
+    fn next_row_into(&mut self, buf: &mut Vec<u8>) -> Result<Option<bool>, String> {
+        match self {
+            Self::Xml(scanner) => scanner.next_row_into(buf),
+            Self::Binary(framer) => Ok(framer.next_row_into(buf)?.then_some(false)),
+        }
+    }
 }
 
 pub(crate) enum RowEvent {
@@ -593,44 +738,18 @@ impl RowReader {
         budget.check()?;
         let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
         validate_zip_archive_with_budget(&mut archive, &mut budget)?;
-        let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
-        validate_workbook_sheet_elements(&workbook)?;
-        let refs = xlsx_workbook_sheets(&workbook);
-        validate_workbook_sheets_with(&refs, false)?;
-        let rels_xml =
-            zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
-        let rels = xlsx_worksheet_rels(&rels_xml)?;
-        let other_sheets = super::xlsx_non_worksheet_sheet_rels(&rels_xml);
-        let refs: Vec<_> = refs
-            .into_iter()
-            .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
-            .collect();
-        let chosen = match sheet {
-            Some(name) => {
-                pick_sheet(&refs, name).ok_or_else(|| format!("unknown sheet: {name}"))?
-            }
-            None => refs
-                .first()
-                .ok_or_else(|| "Workbook has no sheets".to_string())?,
-        };
-        let target = rels
-            .get(&chosen.1)
-            .ok_or_else(|| format!("worksheet relationship is missing for {}", chosen.0))?;
-        let wanted = resolve_xlsx_target(target)?;
-        let zip_path = zip_part_name(&archive, &wanted)
-            .ok_or_else(|| format!("worksheet part is missing: {wanted}"))?;
-        let shared = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
-            let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
-            SharedStrings::from_xml(&xml, &budget.limits)?
+        let SheetPlan {
+            zip_path,
+            shared,
+            styles,
+            date1904,
+            sheet_names,
+            binary,
+        } = if is_xlsb(&archive) {
+            xlsb_plan(&mut archive, sheet, &budget)?
         } else {
-            SharedStrings::from(Vec::new())
+            xlsx_plan(&mut archive, sheet, &budget)?
         };
-        let styles = match zip_part_name(&archive, "xl/styles.xml") {
-            Some(name) => xlsx_styles(&zip_read_text_with_budget(&mut archive, &name, &budget)?),
-            None => XlsxStyles::default(),
-        };
-        let date1904 = xlsx_workbook_date1904(&workbook);
-        let sheet_names = refs.iter().map(|r| r.0.clone()).collect();
 
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
@@ -650,7 +769,7 @@ impl RowReader {
             let mut batches = 0usize;
             let mut send = |out: &mut Output, rows: RawRows| {
                 batches += 1;
-                if batches == 2 {
+                if batches == 2 && !binary {
                     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
                     if let Some(senders) =
                         spawn_scanners(&out.senders[0], shared_len, scanner_count(cores))
@@ -669,29 +788,38 @@ impl RowReader {
                 };
                 let entry = archive.by_name(&zip_path).map_err(|e| e.to_string())?;
                 let mut input = BufReader::with_capacity(STREAM_BUFFER_BYTES, entry);
-                // A UTF-16 or legacy-encoded worksheet (calamine #821) is
-                // decoded whole; UTF-8 ones, all but a handful, stream.
-                let head = input.fill_buf().map_err(|e| e.to_string())?;
-                let input = if super::xml_looks_utf16(head)
-                    || super::xml_declared_encoding(head).is_some_and(|label| {
-                        !label.eq_ignore_ascii_case("utf-8") && !label.eq_ignore_ascii_case("utf8")
-                    }) {
-                    let mut bytes = Vec::new();
-                    input
-                        .take(max_entry_bytes)
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| e.to_string())?;
-                    RowInput::Decoded(Cursor::new(super::decode_xml_part(bytes)?.into_bytes()))
+                let mut scanner = if binary {
+                    Cutter::Binary(xlsb::rows::Framer::new(input, max_row_bytes))
                 } else {
-                    RowInput::Stream(input)
-                };
-                let mut scanner = RowScanner {
-                    input,
-                    max_row_bytes,
+                    // A UTF-16 or legacy-encoded worksheet (calamine #821) is
+                    // decoded whole; UTF-8 ones, all but a handful, stream.
+                    let head = input.fill_buf().map_err(|e| e.to_string())?;
+                    let input = if super::xml_looks_utf16(head)
+                        || super::xml_declared_encoding(head).is_some_and(|label| {
+                            !label.eq_ignore_ascii_case("utf-8")
+                                && !label.eq_ignore_ascii_case("utf8")
+                        }) {
+                        let mut bytes = Vec::new();
+                        input
+                            .take(max_entry_bytes)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| e.to_string())?;
+                        RowInput::Decoded(Cursor::new(super::decode_xml_part(bytes)?.into_bytes()))
+                    } else {
+                        RowInput::Stream(input)
+                    };
+                    Cutter::Xml(RowScanner {
+                        input,
+                        max_row_bytes,
+                    })
                 };
                 // Rows go to the caller in batches: one channel message per
                 // row would wake both threads for every row.
-                let mut batch = RawRows::default();
+                let empty = || RawRows {
+                    binary,
+                    ..RawRows::default()
+                };
+                let mut batch = empty();
                 loop {
                     if stopped() {
                         return Err("READER_CANCELED: workbook stream was canceled".to_string());
@@ -715,7 +843,7 @@ impl RowReader {
                     };
                     batch.rows.push((start, batch.xml.len(), wrap));
                     if batch.rows.len() >= BATCH_ROWS || batch.xml.len() >= BATCH_BYTES {
-                        let full = std::mem::take(&mut batch);
+                        let full = std::mem::replace(&mut batch, empty());
                         if !send(&mut out, full) {
                             return Ok(false);
                         }
@@ -852,11 +980,13 @@ impl RowReader {
             &self.shared,
             self.max_columns,
             self.previous_row,
+            self.collect_formula_metadata,
             &mut self.meta,
         ) {
             Ok(row) => {
                 let (start, end, _) = self.pending.rows[index];
                 if self.collect_formula_metadata
+                    && !self.pending.binary
                     && let Err(error) = annotate_formulas(
                         &self.pending.bytes()[start..end],
                         &mut self.meta,
@@ -1099,10 +1229,10 @@ pub(crate) fn parse_row(
         ..RawRows::default()
     };
     batch.scan(shared.len());
-    batch.decode(0, shared, max_columns, previous_row, meta)
+    batch.decode(0, shared, max_columns, previous_row, false, meta)
 }
 
-fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
+pub(crate) fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
     if max_col as usize > max_columns {
         return Err(format!(
             "worksheet row exceeds the streaming limit of {max_columns} columns"

@@ -380,19 +380,22 @@ fn read_values_impl(
 ) -> Result<SheetValues, String> {
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
-    if !super::has_ooxml_extension(path) || !super::foreign::starts_like_zip(path)? {
+    if !super::has_ooxml_extension(path)
+        || !super::foreign::starts_like_zip(&super::Source::path(path))?
+    {
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
-        let mut sheets = super::read_workbook_with_options(path, options)?;
+        let (mut sheets, date1904) = super::read_named_path(path, options)?;
         let chosen = choose_sheet(sheets.iter().map(|s| s.name.as_str()), sheet)?;
         let ws = sheets.swap_remove(chosen);
         let formats = ws.cell_number_formats;
-        let values = SheetValues::from_sheet_cells(ws.cells, Vec::new(), |row, col| {
+        let mut values = SheetValues::from_sheet_cells(ws.cells, Vec::new(), |row, col| {
             typed
                 && formats
                     .get(&(row, col))
                     .is_some_and(|code| crate::formula::is_date_format(code))
         });
+        values.date1904 = typed && date1904;
         values.check_grid_size()?;
         return Ok(values);
     }

@@ -18,6 +18,7 @@ use std::collections::HashMap;
 
 use super::cfb::CompoundFile;
 use super::ptg::{self, Dialect, FormulaContext, PTG_EXP, utf16};
+use super::source::Source;
 use super::xlsb::{error_cell, rk_number};
 use super::{
     MergeRect, ReadBudget, ReadOptions, SheetCell, WorkbookSheet, foreign, num_to_cell,
@@ -55,11 +56,18 @@ const SHRFMLA: u16 = 0x04BC;
 const BOF: u16 = 0x0809;
 
 /// Reads every worksheet of the `.xls` workbook at `path`.
-pub(super) fn read_xls(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+/// Returns the sheets and whether the workbook uses the 1904 date system.
+/// `code_page` replaces the one the workbook declares.
+pub(super) fn read_xls(
+    source: &Source<'_>,
+    options: &ReadOptions,
+    code_page: Option<u16>,
+) -> Result<(Vec<WorkbookSheet>, bool), String> {
+    let path = &source.to_string();
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
-    let stream = workbook_stream(path, &mut budget)?;
-    let globals = parse_globals(path, &stream)?;
+    let stream = workbook_stream(source, &mut budget)?;
+    let globals = parse_globals(path, &stream, code_page)?;
     validate_workbook_model_count(globals.sheets.len())?;
     validate_shared_strings_within(&globals.strings, &budget.limits)?;
 
@@ -129,13 +137,13 @@ pub(super) fn read_xls(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
             autofilter: None,
         });
     }
-    Ok(sheets)
+    Ok((sheets, globals.date1904))
 }
 
 /// Whether the `.xls` workbook at `path` uses the 1904 date system.
 pub(super) fn date1904_for_path(path: &str) -> Result<bool, String> {
     let mut budget = ReadBudget::new(&ReadOptions::default())?;
-    let stream = workbook_stream(path, &mut budget)?;
+    let stream = workbook_stream(&Source::path(path), &mut budget)?;
     let mut records = Records::new(&stream);
     while let Some(record) = records.next_record()? {
         match record.typ {
@@ -151,8 +159,8 @@ pub(super) fn date1904_for_path(path: &str) -> Result<bool, String> {
 /// them from an `.xlsx`. `local_sheet_id` counts imported worksheets only.
 pub(super) fn defined_names_for_path(path: &str) -> Result<Vec<super::XlsxDefinedName>, String> {
     let mut budget = ReadBudget::new(&ReadOptions::default())?;
-    let stream = workbook_stream(path, &mut budget)?;
-    let globals = parse_globals(path, &stream)?;
+    let stream = workbook_stream(&Source::path(path), &mut budget)?;
+    let globals = parse_globals(path, &stream, None)?;
     let context = FormulaContext {
         dialect: if globals.biff8 {
             Dialect::Biff8
@@ -203,8 +211,9 @@ pub(super) fn defined_names_for_path(path: &str) -> Result<Vec<super::XlsxDefine
     Ok(names)
 }
 
-fn workbook_stream(path: &str, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+fn workbook_stream(source: &Source<'_>, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
+    let path = &source.to_string();
+    let bytes = source.read().map_err(|e| format!("{path}: {e}"))?;
     let file = CompoundFile::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
     if file.has("EncryptedPackage") {
         return Err(foreign::encrypted_workbook_error(path));
@@ -473,6 +482,7 @@ enum SupBookKind {
 struct Globals {
     biff8: bool,
     codepage: u16,
+    date1904: bool,
     strings: Vec<String>,
     formats: HashMap<u32, String>,
     xf_formats: Vec<u16>,
@@ -488,10 +498,11 @@ struct Globals {
     name_formulas: Vec<(u16, Vec<u8>)>,
 }
 
-fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
+fn parse_globals(path: &str, stream: &[u8], code_page: Option<u16>) -> Result<Globals, String> {
     let mut globals = Globals {
         biff8: true,
-        codepage: 1252,
+        codepage: code_page.unwrap_or(1252),
+        date1904: false,
         strings: Vec::new(),
         formats: HashMap::new(),
         xf_formats: Vec::new(),
@@ -530,7 +541,12 @@ fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
         }
         match record.typ {
             FILEPASS => return Err(foreign::encrypted_workbook_error(path)),
-            CODEPAGE => globals.codepage = u16_at(data, 0).unwrap_or(1252),
+            CODEPAGE => {
+                if code_page.is_none() {
+                    globals.codepage = u16_at(data, 0).unwrap_or(1252);
+                }
+            }
+            DATEMODE => globals.date1904 = u16_at(data, 0) == Some(1),
             // A FORMAT that cannot be read leaves its cells General rather
             // than refusing the workbook, as Excel and calamine do.
             FORMAT => {
@@ -1098,13 +1114,32 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "legacy-formats")]
+    #[test]
+    fn a_code_page_override_replaces_the_records() {
+        let mut stream = record(BOF, &[0x00, 0x05, 0x05, 0x00]);
+        stream.extend(record(CODEPAGE, &1252u16.to_le_bytes()));
+        // offset, visible worksheet, a 4-byte Shift_JIS name.
+        let mut sheet = vec![0, 0, 0, 0, 0, 0, 4];
+        sheet.extend([0x93, 0xFA, 0x96, 0x7B]);
+        stream.extend(record(BOUNDSHEET, &sheet));
+        stream.extend(record(EOF, &[]));
+        let name = |page| {
+            parse_globals("t", &stream, page).unwrap().sheets[0]
+                .name
+                .clone()
+        };
+        assert_eq!(name(Some(932)), "日本");
+        assert_ne!(name(None), "日本");
+    }
+
     #[test]
     fn reads_the_libreoffice_sample() {
         let path = format!(
             "{}/tests/fixtures/legacy/sample.xls",
             env!("CARGO_MANIFEST_DIR")
         );
-        let sheets = read_xls(&path, &ReadOptions::default()).unwrap();
+        let (sheets, _) = read_xls(&Source::path(&path), &ReadOptions::default(), None).unwrap();
         assert!(!sheets.is_empty());
         assert!(!date1904_for_path(&path).unwrap());
     }
@@ -1155,7 +1190,8 @@ mod tests {
         stream.extend(shrfmla(2, 5, &two_plus_two));
         stream.extend(formula(3, 0, &exp(2)));
         stream.extend(record(EOF, &[]));
-        let globals = parse_globals("t.xls", &record(BOF, &[0x00, 0x06, 0x05, 0x00])).unwrap();
+        let globals =
+            parse_globals("t.xls", &record(BOF, &[0x00, 0x06, 0x05, 0x00]), None).unwrap();
         let context = FormulaContext {
             dialect: Dialect::Biff8,
             sheets: &[],

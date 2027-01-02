@@ -6,7 +6,9 @@
 
 use std::io::Read;
 
+use super::source::Source;
 use super::*;
+use std::borrow::Cow;
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -303,15 +305,16 @@ fn parse_cell_ref(text: &str) -> Option<(u32, u32)> {
 }
 
 pub(super) fn read_gnumeric(
-    path: &str,
+    source: &Source<'_>,
     options: &ReadOptions,
 ) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
-    let mut bytes = foreign::read_all(path, &mut budget)?;
+    let path = &source.to_string();
+    let mut bytes = source.read_all(&mut budget)?;
     if bytes.starts_with(&[0x1F, 0x8B]) {
         let limit = budget.limits.max_zip_entry_bytes;
         let mut plain = Vec::new();
-        flate2::read::GzDecoder::new(bytes.as_slice())
+        flate2::read::GzDecoder::new(&bytes[..])
             .take(limit.saturating_add(1))
             .read_to_end(&mut plain)
             .map_err(|e| format!("{path}: {e}"))?;
@@ -319,7 +322,7 @@ pub(super) fn read_gnumeric(
             return Err(format!("{path}: the workbook is too large when unpacked"));
         }
         budget.charge(plain.len() as u64, "Gnumeric")?;
-        bytes = plain;
+        bytes = Cow::Owned(plain);
     }
     let text = foreign::decode_text(path, &bytes, None)?;
     let mut sheets = Vec::new();
