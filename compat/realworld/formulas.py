@@ -34,7 +34,6 @@ CAUSES = (
     ("propagated", "follow another differing cell"),
     ("unsupported", "call a function or name elixcee does not have"),
     ("stale", "hold a saved value that was never recalculated"),
-    ("crash", "could not be evaluated"),
     ("external", "depend on another workbook"),
     ("rounding", "differ by rounding"),
     ("unexplained", "are unexplained"),
@@ -94,7 +93,7 @@ def run(args) -> None:
     corpus = Path(args.corpus).resolve()
     paths = list(corpus_files.files_under(str(corpus)))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        records = list(pool.map(lambda p: verify(args.elixcee, corpus, p), paths))
+        records = list(pool.map(lambda p: verify(args.elixcee, corpus, p[0]), paths))
     result = {
         "date": datetime.date.today().isoformat(),
         "commit": subprocess.run(

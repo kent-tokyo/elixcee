@@ -27,7 +27,7 @@ build. CI fails if fewer cases match.
 
 | Cases | Mode | Match |
 |---|---|---:|
-| VBA business scenarios | `--excel-compat` | 694/709 (97.9%) |
+| VBA business scenarios | `--excel-compat` | 695/709 (98.0%) |
 | VBA business scenarios | defaults | 556/709 (78.4%) |
 | Formula cells | locale en-US | 5405/5468 (98.85%) |
 | Formula cells | locale ja-JP | 5435/5468 (99.40%) |
@@ -40,8 +40,8 @@ platform difference and is counted as not matching.
 
 ### Public workbooks
 
-121,822 of 123,285 formulas (98.81%) in 2,912 public files recalculate
-to the value saved in the file (2027-01-01). 11,104 more (8.3% of all) were not
+122,722 of 123,228 formulas (99.59%) in 2,912 public files recalculate
+to the value saved in the file (2027-01-02). 11,161 more (8.3% of all) were not
 compared, mostly because they follow `TODAY`, `NOW` or `RAND`. Causes of the
 differences: [results](../compat/realworld/RESULTS.md).
 

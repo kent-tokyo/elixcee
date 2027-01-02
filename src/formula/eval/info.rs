@@ -383,7 +383,9 @@ pub(super) fn func_isblank(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if args.len() != 1 {
         return Err("ISBLANK requires 1 argument".into());
     }
-    Ok(each_operand(&args[0], cells, |v| matches!(v, Variant::Empty)))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Empty)
+    }))
 }
 
 pub(super) fn func_isformula(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -542,7 +544,9 @@ pub(super) fn func_iserror(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if args.len() != 1 {
         return Err("ISERROR requires 1 argument".into());
     }
-    Ok(each_operand(&args[0], cells, |v| matches!(v, Variant::Error(_))))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Error(_))
+    }))
 }
 
 /// ISERR: an error other than #N/A.
@@ -590,14 +594,18 @@ pub(super) fn func_istext(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.len() != 1 {
         return Err("ISTEXT requires 1 argument".into());
     }
-    Ok(each_operand(&args[0], cells, |v| matches!(v, Variant::Str(_))))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Str(_))
+    }))
 }
 
 pub(super) fn func_islogical(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISLOGICAL requires 1 argument".into());
     }
-    Ok(each_operand(&args[0], cells, |v| matches!(v, Variant::Boolean(_))))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Boolean(_))
+    }))
 }
 
 pub(super) fn func_isnontext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

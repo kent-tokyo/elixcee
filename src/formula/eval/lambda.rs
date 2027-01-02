@@ -683,8 +683,9 @@ fn without_anchors_lines(addr: &str) -> Option<Corners> {
     let column = |text: &str| {
         (!text.is_empty() && text.len() <= 3 && text.bytes().all(|b| b.is_ascii_alphabetic()))
             .then(|| {
-                text.bytes()
-                    .fold(0, |n, b| n * 26 + u32::from(b.to_ascii_uppercase() - b'A') + 1)
+                text.bytes().fold(0, |n, b| {
+                    n * 26 + u32::from(b.to_ascii_uppercase() - b'A') + 1
+                })
             })
             .filter(|&col| col <= 16_384)
     };
@@ -705,7 +706,9 @@ pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
             .filter(|&&(row, col)| {
                 (top + offset..=bottom + offset).contains(&row) && (left..=right).contains(&col)
             })
-            .fold((top + offset, left), |(r, c), &(row, col)| (r.max(row), c.max(col)));
+            .fold((top + offset, left), |(r, c), &(row, col)| {
+                (r.max(row), c.max(col))
+            });
         (used.0 - offset, used.1)
     } else {
         (bottom, right)
