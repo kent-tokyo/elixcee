@@ -1,10 +1,10 @@
 {
   "total": 581,
   "counts": {
-    "PASS": 572,
+    "PASS": 573,
     "EXPECTED_RUNTIME_ERROR": 8,
     "EXPECTED_UNSUPPORTED": 0,
-    "NONDETERMINISTIC": 1,
+    "NONDETERMINISTIC": 0,
     "MISMATCH": 0,
     "UNEXPLAINED": 0
   },
@@ -1835,8 +1835,7 @@
     {
       "id": "nondeterministic_0002",
       "category": "nondeterministic",
-      "verdict": "NONDETERMINISTIC",
-      "reason": "Timer() is not implemented. Its own category is 'nondeterministic' (time-dependent output would make this scenario unable to have a fixed expected value even if Timer() were implemented), so leaving it unimplemented is low-value to fix and the failure is registered rather than chased."
+      "verdict": "PASS"
     },
     {
       "id": "type_handling_mixed_0001",

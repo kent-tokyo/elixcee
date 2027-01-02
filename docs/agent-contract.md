@@ -7,13 +7,23 @@ VBA/API coverage belongs in [FUNCTIONS](../FUNCTIONS.md), not this wire-format r
 ## Invocation
 
 ```text
-elixcee <vba_file>... <MacroName> [--file <workbook>] [--sheet <name>] [--output <path>] [--input <text>]... [--allow-dir <dir>] [--json]
+elixcee <vba_file>... <MacroName> [--file <workbook>] [--sheet <name>] [--output <path>] [--workbook <path>]... [--input <text>]... [--allow-dir <dir>] [--formula-locale <en-US|ja-JP>] [--excel-compat] [--fail-on-unsupported] [--json]
 elixcee check <vba_file>... [--entry <MacroName>] [--json]
 elixcee snapshot <workbook> [--json] [--max-work-units <N>] [--timeout-ms <N>] [--cancel-file <path>]
 elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]
 elixcee diagnose <vba_file>... <MacroName> --file <workbook> [--json]
 elixcee diagnose-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>] [--cases <N>]
+elixcee report <workbook> [--verify] [--macro <name>]... [--sequence] [--expect <workbook>] [--excel-compat] [--formula-locale <en-US|ja-JP>] [--timeout-seconds <N>] [--html <file>] [--json]
+elixcee report --directory <folder> [--verify] [--html <file>] [--json]
+elixcee audit <workbook> [--json]
+elixcee diff <before> <after> [--json]
+elixcee validate <workbook> [--json]
+elixcee repair <workbook> [-o <output>] [--force] [--json]
+elixcee convert <input> <output> [options]
 ```
+
+`convert` has no JSON output; its options are in `elixcee --help` and its
+formats in the README.
 
 Run-mode's last positional argument is the macro name. Source is UTF-8 text;
 exported `.cls` files are class modules, alongside standard `.bas` sources
@@ -24,7 +34,9 @@ Loading a workbook does not extract and execute its embedded VBA automatically.
 `--input <text>` answers the next `InputBox`/`Application.InputBox` call; repeat
 it to answer several calls in order. Unanswered calls return their Default, or
 `""` / `False`. `--allow-dir <dir>` lets `Dir()` list names inside that one
-directory; without it `Dir` is a blocked external effect.
+directory; without it `Dir` is a blocked external effect. `--workbook <path>`
+makes one more file available to `Workbooks.Open`; it is never written.
+`--excel-compat` follows Excel where elixcee's 1.x defaults differ.
 
 Run-mode `--file` uses the default reader budget and cooperative signal cancellation.
 Only `snapshot` exposes the explicit work-budget, timeout, and cancel-file flags above.
@@ -35,11 +47,13 @@ See [limits](limits.md) for resource ceilings.
 
 For a valid `--json` invocation, stdout contains one result/error JSON object.
 Plain-text output and stderr are not parsing contracts.
-Exit status is `0` for success and `1` for reported failure.
+Exit status is `0` for success and `1` for reported failure. `report`, `audit`,
+`diff`, `validate` and `repair` also use `2`; see
+[workbook checks](#workbook-checks-report-audit-diff-validate-repair).
 Argument/usage errors can exit before JSON mode is established and may print only
 stderr; consumers must handle a nonzero exit with no JSON.
 
-All result shapes below use `schema_version: 1`. Consumers should ignore unknown
+Result shapes use `schema_version: 1` unless noted. Consumers should ignore unknown
 additional fields and must not parse human-readable messages to identify a category.
 
 ## Run result
@@ -51,7 +65,7 @@ additional fields and must not parse human-readable messages to identify a categ
   "termination_class": "success",
   "entrypoint": "Main",
   "duration_ms": 0,
-  "cells": [{"address": "A1", "value": 42}],
+  "cells": [{"sheet": "sheet1", "address": "A1", "value": 42}],
   "messages": [],
   "skipped": []
 }
@@ -350,6 +364,81 @@ Evidence describes the last surviving contiguous Copy source, not every range
 touched during execution. Cleared/no-hidden/multi-area sources do not produce this
 observation. Metadata evidence is not a simulation of Excel's whole filter UI.
 Run-mode and test-workbook do not expose this observations field.
+
+## Workbook checks: report, audit, diff, validate, repair
+
+These take a workbook instead of VBA source and, except for `repair`'s output
+file and `--html`, write nothing. They do not use the common error envelope: a
+file that cannot be read gives `{"ok":false,"error":"<message>"}`.
+
+| Command | Exit 0 | Exit 1 | Exit 2 |
+|---|---|---|---|
+| `report` | `ready`, `review` or `verified` | `needs_changes` or `blocked` | a workbook could not be read |
+| `audit` | no findings | findings | the file could not be read |
+| `diff` | nothing differs | something differs | a file could not be read |
+| `validate` | no errors (warnings allowed) | errors | not a ZIP package |
+| `repair` | the result validates without errors | errors remain | see [repair](repair.md) |
+
+### report
+
+```json
+{
+  "schema_version": 1,
+  "verdict": "needs_changes",
+  "sheets": 1, "formulas": 5, "modules": 0, "code_lines": 0, "procedures": 0,
+  "items": [{
+    "level": "change",
+    "code": "result_mismatch",
+    "message": "recalculated values differ from the saved ones",
+    "fix": "Compare the cells with Excel and report the difference if Excel is right.",
+    "at": ["sheet1!C2"]
+  }],
+  "verification": {
+    "compared": 5, "mismatched": 1, "not_checked": 0,
+    "mismatches": [{"cell": "sheet1!C2", "formula": "=A2*B2", "saved": "7", "calculated": "2", "cause": "unexplained"}],
+    "macros": [],
+    "causes": {"unexplained": 1},
+    "output": null,
+    "unchecked": []
+  }
+}
+```
+
+- `verdict` follows the worst item: `blocked` (level `blocker`),
+  `needs_changes` (`change`), `review` (`review`), or `ready` with no items.
+  `verified` replaces `ready` when every formula was compared and matched and, for
+  a workbook with procedures, `--expect` matched as well.
+- `verification` is present only when something was run or compared: with
+  `--verify`, `--macro`, `--expect` or `--excel-compat`.
+- `mismatches` lists examples; `mismatched` and `causes` count all of them.
+  `saved` and `calculated` are display strings. `cause` is `propagated`,
+  `external`, `unsupported`, `rounding` or `unexplained`.
+- `macros` has one `{"name", "error", "skipped"}` per `--macro`; `error` is null
+  when it ran to the end.
+- `output` is null without `--expect`, otherwise
+  `{"compared", "differ", "mismatches"}` with `cause` `output`.
+- `unchecked` says in words what was not looked at.
+- `--expect` needs `--macro`, and `--sequence` when there are several. Neither
+  works with `--directory`.
+
+`--directory` prints `{"schema_version":1,"summary":{"<verdict>":N},"files":[...]}`.
+Each file is `{"path", "report"}` or, if it could not be read, `{"path", "error"}`.
+
+### audit, diff, validate, repair
+
+```text
+audit     {"schema_version":1,"ok":true,"formulas":5,"unparsed":0,"total":1,"findings":[
+            {"code":"hardcoded_value","severity":"warning","sheet":"sheet1","cell":"C4","message":"...","suggestion":"=A4*B4"}]}
+diff      {"schema_version":1,"ok":true,"total":2,"counts":{"value":2},"changes":[
+            {"kind":"value","sheet":"sheet1","at":"A1","before":1,"after":5}, ...]}
+validate  {"ok":true,"errors":0,"warnings":0,"findings":[{"severity","part","code","message"}]}
+repair    {"ok":true,"output":"fixed.xlsx","errors_before":0,"errors":0,"actions":[{"part","code","message"}],"remaining":[]}
+```
+
+For `audit` and `diff`, `ok` means the comparison ran, not that nothing was
+found: use `total` or the exit status. `validate` and `repair` carry no
+`schema_version`. Codes and kinds are listed in [audit and diff](audit.md),
+[validate](validate.md) and [repair](repair.md).
 
 ## Contract verification
 

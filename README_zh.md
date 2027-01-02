@@ -63,7 +63,13 @@ vm.save_workbook("output.xlsx")
 
 要按日语版 Excel 的规则计算 `TEXT` 和 `DOLLAR`，请先调用
 `vm.set_formula_locale("ja-JP")`，再执行 `vm.recalculate()`。
-此设置仅应用于当前 VM，新载入的工作簿默认使用 `en-US`。
+此设置仅应用于当前 VM，不会写入文件。也可以在载入时指定
+`elixcee.load_workbook("input.xlsx", formula_locale="ja-JP")`，CLI 使用
+`--formula-locale ja-JP`。默认值为 `en-US`。
+
+对于 VBA 默认行为与 Excel 不同之处，可用 `vm.set_excel_compat(True)`（CLI 为 `--excel-compat`）
+改为与 Excel 一致：赋给单元格的文本 `"10"` 会变成数字，字符串比较采用 Binary，
+`TypeName(1)` 为 `Integer`。1.x 默认关闭，计划在 2.0 中默认启用。
 
 Python API还支持范围、样式、表格、验证、撤销/重做、事件和流式读写。
 从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。
@@ -71,15 +77,18 @@ Python API还支持范围、样式、表格、验证、撤销/重做、事件和
 
 ## 基准测试
 
-ElixCee 1.3.2 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
+ElixCee 1.11.0 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
 
 | API | 读取值（中位数） | 流式写入（中位数） |
 |---|---:|---:|
-| Rust | 0.025 秒 | 0.043 秒 |
-| Python | 0.043 秒 | 0.187 秒 |
+| Rust | 0.025 秒 | 0.044 秒 |
+| Python | 0.042 秒 | 0.182 秒 |
 
-[1.3.2 测试报告](docs/benchmarks/release-1.3.2-2026-12-26.md)包含各库的对比、无界面 VBA 的执行时间、Parquet 导出的内存峰值和复现命令。
-[基准测试索引](docs/benchmarks/README.md)收录了涵盖 Java、.NET 和 JavaScript 的早期测试。
+同一文件下，Rust 的 calamine 读取用时 0.166 秒，rust_xlsxwriter 写入用时 0.357 秒；Python 的 python-calamine 读取用时 0.376 秒，XlsxWriter 写入用时 2.119 秒。
+重新计算 44,000 个公式用时 29 毫秒，1.10.0 为 573 毫秒。
+
+[1.11.0 测试报告](docs/benchmarks/release-1.11.0-2027-01-02.md)包含与 Python、Rust、.NET、JavaScript、Java 各库及 LibreOffice 的对比、各项 VBA 操作的用时和内存占用，也列出了 elixcee 不占优势的方面，例如输出文件大小。
+早期结果见[基准测试索引](docs/benchmarks/README.md)。
 
 ## CLI
 
@@ -89,24 +98,33 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
+elixcee audit <workbook.xlsx> [--json]
+elixcee diff <before.xlsx> <after.xlsx> [--json]
+elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--sequence] [--expect after.xlsm]
+               [--excel-compat] [--html out.html] [--json]
+elixcee report --directory <folder> [--verify] [--html out.html] [--json]
+elixcee convert <input> <output>
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-`repair` 可修复损坏的文件（下载中断、ZIP 或 XML 损坏、引用丢失等），保存为新文件并列出所有改动（见 [docs/repair.md](docs/repair.md)）。自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
+`report` 判断工作簿能否脱离 Excel 运行，并列出阻碍因素（无法解析的宏、对话框、UserForm、不支持的函数等）。加上 `--verify` 会重新计算所有公式，并与 Excel 保存的值比较；`--macro` 在内存中运行宏，`--expect after.xlsm` 将结果与 Excel 的运行结果核对。原文件不会被修改。`--html` 输出便于非开发人员阅读的页面。
+
+`audit` 查找与周围公式不一致的公式，以及混入公式列的手工数值；`diff` 列出两个工作簿在值、公式、格式和结构上的差异（见 [docs/audit.md](docs/audit.md)）。
+
+`validate` 查找会导致 Excel 提示修复文件的结构问题（见 [docs/validate.md](docs/validate.md)）。`repair` 可修复损坏的文件（下载中断、ZIP 或 XML 损坏、引用丢失等），保存为新文件并列出所有改动（见 [docs/repair.md](docs/repair.md)）。自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
 
 ## MCP 服务器
 
 `elixcee-mcp` 让 Claude 等 AI 助手通过 [Model Context Protocol](https://modelcontextprotocol.io) 打开工作簿、读写单元格和公式、重新计算、运行或检查 VBA 并保存。文件只能位于你允许的文件夹内，VBA 在 elixcee 的沙箱 VM 中运行。
 
 ```bash
-cargo install elixcee-mcp
-claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+claude mcp add elixcee -- uvx elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
-没有 Rust 时，可在 Claude Desktop 中打开最新 [`mcp-v…` 版本](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)里的 `elixcee-mcp.mcpb`。
+`uvx` 由 [uv](https://docs.astral.sh/uv/) 提供。在 Claude Desktop 中，请打开最新 [`mcp-v…` 版本](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)里的 `elixcee-mcp.mcpb`。有 Rust 时也可以运行 `cargo install elixcee-mcp`。
 
-工具列表及其他客户端的配置见 [crates/elixcee-mcp](crates/elixcee-mcp/README.md)。
+它还能撤销编辑、列出改动并查找可能的公式错误。工具列表及其他客户端的配置见 [crates/elixcee-mcp](crates/elixcee-mcp/README.md)，与其他服务器的比较见 [excel-mcp-server 对比](docs/mcp-comparison.md)。
 
 ## 支持范围
 
@@ -121,7 +139,9 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 
 移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、未由宿主通过 `--workbook` 传入的文件的 `Workbooks.Open`）。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
 
-请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)和[限制](docs/limits.md)。
+`.xls`、`.xlsb`、`.ods`、CSV、JSON 和 Apple Numbers 等格式也可以读取。完整的格式列表以及带密码工作簿的处理方法见[英文 README](README.md#supported-scope)。
+
+采用前请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)、[限制](docs/limits.md)，以及汇总了与 Excel 一致率等数据的[兼容性测量结果](docs/compat-metrics.md)。
 
 ## 中文、日文与韩文
 

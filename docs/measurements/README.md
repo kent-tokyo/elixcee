@@ -5,6 +5,13 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 [roadmap](../../ROADMAP.md); cross-library comparisons are in
 [workbook benchmarks](../benchmarks/README.md).
 
+## ElixCee 1.11.0
+
+- [VBA operations, recalculation and file formats](../benchmarks/release-1.11.0-2027-01-02.md#vba-recalculation-and-formats-by-version)
+  in 1.3.2, 1.10.0 and 1.11.0.
+- [Headless VBA workflow timings](../benchmarks/release-1.11.0-2027-01-02.md#headless-vba-from-the-command-line)
+  and [XLSX-to-Parquet measurements](../benchmarks/release-1.11.0-2027-01-02.md#xlsx-to-parquet).
+
 ## ElixCee 1.3.2 on Apple M4
 
 - [Headless VBA workflow timings](../benchmarks/release-1.3.2-2026-12-26.md#headless-vba)

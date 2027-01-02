@@ -8,11 +8,13 @@ validation, raw samples, and limitations. The current source may be newer.
 
 | Question | Report | elixcee version |
 |---|---|---|
-| How does it compare with Python and Rust libraries, and LibreOffice? | [January 1, 2027 comparison](competitors-2027-01-01.md) | `main` after 1.10.0 |
-| How fast is the published version? | [1.3.2 on Apple M4](release-1.3.2-2026-12-26.md) | 1.3.2 |
-| How does it compare with Java, .NET and JavaScript libraries? | [December 9 comparison](fastest-2026-12-09.md) | `main` after 1.0.18 |
-| How do 1.2.2, 1.3.2 and unreleased `main` compare? | [Same-run comparison](release-1.3.2-2026-12-26.md#122-132-and-main-in-one-run) | `main` at `8d0b76b` |
-| How does open-edit-save compare with ClosedXML? | [September 11 comparison](workbook-closedxml-2026-09-11.md) | 1.0.10 |
+| How fast is it, and how does it compare with Python, Rust, .NET and JavaScript libraries? | [1.11.0 on Apple M4](release-1.11.0-2027-01-02.md) | 1.11.0 |
+| What about Java libraries? | [Java and JavaScript on Linux](release-1.11.0-2027-01-02.md#java-and-javascript-on-linux) | 1.11.0 |
+| What got faster since 1.3.2? | [VBA, recalculation and formats](release-1.11.0-2027-01-02.md#vba-recalculation-and-formats-by-version), [file operations](release-1.11.0-2027-01-02.md#file-operations-by-version) | 1.3.2, 1.10.0, 1.11.0 |
+| How does open-edit-save compare with ClosedXML and openpyxl? | [Open, edit, save and reopen](release-1.11.0-2027-01-02.md#open-edit-save-and-reopen) | 1.11.0 |
+| How does recalculation compare with LibreOffice? | [Recalculation](release-1.11.0-2027-01-02.md#recalculation-compared-with-libreoffice) | 1.11.0 |
+| How does it compare inside pandas? | [pandas](../pandas.md#speed) | 1.11.0 |
+| How does the MCP server compare? | [elixcee-mcp and excel-mcp-server](../mcp-comparison.md) | elixcee-mcp 0.1.15 |
 
 The other reports below are kept as history. Large-workbook reads, writes and
 edits have been reworked since 1.0.18, so older elixcee times do not describe
@@ -31,7 +33,11 @@ virtual environment and check the loaded module with
 | XLSX read and write across Python libraries | `python -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 3 --json python-libraries.json` | [Dependency setup and comparison method](fastest-2026-12-09.md#reproduce) |
 | XLSX read and write across native Rust libraries | `python3 -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --json rust-native.json` | [Setup for the optional Java, .NET, and Node.js participants](fastest-2026-12-09.md#reproduce) |
 | Two or more elixcee builds against each other | Build the native worker in each checkout, then `python3 -I compat/benchmarks/rust-native/compare_builds.py --json builds.json old=PATH new=PATH` | [Build steps](../measurements/unreleased-1.2.2-to-main-2026-12-22.md#reproduce) |
-| Formula recalculation against LibreOffice | `python -I compat/benchmarks/libreoffice_recalc.py --repeat 5` | [January 1 results](competitors-2027-01-01.md#recalculation-compared-with-libreoffice) |
+| VBA, recalculation and file formats in two or more elixcee versions | `python3 -I compat/benchmarks/vba_operations.py --rounds 5 old=VENV/bin/python new=VENV/bin/python` | [Results by version](release-1.11.0-2027-01-02.md#vba-recalculation-and-formats-by-version) |
+| `elixcee.pandas` against pandas with openpyxl | `python -I compat/benchmarks/pandas_speed.py --repeat 5` | [pandas](../pandas.md#speed) |
+| `elixcee-mcp` against excel-mcp-server | `python compat/mcp-bench/bench.py --elixcee ELIXCEE_MCP --other EXCEL_MCP_SERVER --work DIR --repeat 10` | [MCP comparison](../mcp-comparison.md) |
+| Microsoft Excel through xlwings (not yet run) | `python -I compat/benchmarks/excel_xlwings.py --repeat 5`, with Excel closed | [Script](../../compat/benchmarks/excel_xlwings.py) |
+| Formula recalculation against LibreOffice | `python -I compat/benchmarks/libreoffice_recalc.py --repeat 5` | [Results](release-1.11.0-2027-01-02.md#recalculation-compared-with-libreoffice) |
 | In-process VBA, formula, and worksheet operations | `cargo bench --locked --bench vm_bench`. To run one case, add `-- formula_sum_1000`. | [Criterion benchmark cases](../../benches/vm_bench.rs) |
 | Headless VBA workflows through the CLI | `cargo build --locked --release --bin elixcee`, then `python3 -I scripts/benchmark-vba-workflows.py --binary target/release/elixcee --output vba-workflows.json` | [CLI timing and optional RSS sampling](../measurements/v8-vba-workflow-2026-09-12.md) |
 | XLSX-to-Parquet batch export versus a full-list baseline | With `pyarrow` installed alongside the local Python build, run `python -I scripts/measure-tabular-parquet.py --runs 20 > tabular-parquet.json` on macOS or Linux. | [Export timing and peak RSS](../measurements/tabular-parquet-2026-12-20.md) |
@@ -42,6 +48,11 @@ that cannot be imported. Check the JSON `results` for the libraries and operatio
 that actually ran before interpreting a comparison.
 
 ## Dated benchmark reports
+
+| Report (2027-01) | Measured workloads |
+|---|---|
+| [ElixCee 1.11.0](release-1.11.0-2027-01-02.md) | Rust, Python, .NET, JavaScript and Java libraries, 4 million cells, ClosedXML and openpyxl editing, LibreOffice recalculation, VBA operations, headless VBA and Parquet; 1.3.2, 1.10.0 and 1.11.0 in one run |
+| [Comparison with other libraries](competitors-2027-01-01.md) | Rust and Python libraries and LibreOffice on a Linux VM, `main` after 1.10.0 |
 
 | Report (2026-12-26) | Measured workloads |
 |---|---|
