@@ -126,7 +126,8 @@ impl Vm {
                 _ => Variant::Array(values.iter().map(typed).collect::<Vec<_>>().into()),
             });
         }
-        if matches!(value, Variant::Str(_)) && area.start_row == area.end_row
+        if matches!(value, Variant::Str(_))
+            && area.start_row == area.end_row
             && area.start_col == area.end_col
         {
             return None;
