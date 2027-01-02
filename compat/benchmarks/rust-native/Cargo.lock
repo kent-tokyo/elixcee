@@ -323,14 +323,13 @@ checksum = "78e4f79b296fbaab6ce2e22d52cb4c7f010fe0ebe7a32e34fa25885fd797bd02"
 
 [[package]]
 name = "elixcee"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "crc32fast",
  "elixcee-types",
  "elixcee-vba",
  "flate2",
  "foldhash",
- "libc",
  "memchr",
  "regex",
  "zip",
@@ -358,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "elixcee-vba"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "elixcee-types",
  "foldhash",

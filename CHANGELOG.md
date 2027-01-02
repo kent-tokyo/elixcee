@@ -4,13 +4,48 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.12.0] - 2027-01-02
+
 ### Added
 - `elixcee::reader::WorkbookReader`: read `.xls`, `.xlsb`, `.ods` and every other supported format from memory or from a path of any name (non-UTF-8 names too), judged by content, with the workbook's `date1904` flag. `xls_code_page` overrides the code page of Excel 5.0/95 `.xls` files (#331).
 - `reader::rows::RowReader` and `rows::sheet_names` also read `.xlsb`, one row at a time (#331).
+- `diff` reports an inserted or deleted block of rows or columns as one difference (`row_inserted`, `row_deleted`, `column_inserted`, `column_deleted`). `elixcee diff` and `elixcee::analysis::diff_packages` also compare conditional formats, data validation, charts and images of two `.xlsx`/`.xlsm` files, and report package parts that disappeared.
+- `elixcee report --expect`: an `output_layout` finding when number formats, merges or hidden rows or columns differ from Excel's copy.
+- VBA: `Pmt`, `IPmt`, `PPmt`, `FV`, `PV`, `NPer`, `SLN`, `DDB` and `SYD`, `Enum` members, and `"&H10"` and `"&O17"` as numbers.
+- A guide to Excel-compatible mode: `docs/excel-compat.md`.
+
+### Changed
+- **Behavior:** `CELL` with an unknown info type returns `#VALUE!` instead of `0`.
+- **Behavior:** `report --expect` gives `review` instead of `verified` when the layout differs from Excel's copy.
+- `report --verify` labels a bare reference to a constant that differs from the saved value as `stale` (still counted as a mismatch) and prints match and coverage rates.
+- `elixcee` no longer depends on `libc` directly, and CI rejects dependencies that build or link C/C++ libraries.
+- **License:** `elixcee-wasm` is now `MIT AND Apache-2.0`, because its number formatter is a port of SheetJS's `ssf`. The other crates and the Python package stay MIT.
+- `elixcee-wasm` writes workbooks and formats numbers: `writeWorkbook`, `readFormattedWorkbook`, `ssfFormat`, `ssfIsDate`, `ssfParseDateCode` and `ssfTable`.
+- `elixcee-vba` is 0.5.0, `elixcee-mcp` is 0.1.16 and `elixcee-wasm` is 0.1.24; `elixcee-types` stays at 0.7.0. `@elixcee/xlsx` 0.2.0 is released alongside.
 
 ### Fixed
 - `read_typed_values` returned dates 1462 days early for `.xls` and `.xlsb` workbooks in the 1904 date system, and `SheetValues::date1904()` was `false` for them (#329).
 - `.xlsb` files saved by Excel 2007 Beta 2 failed with `malformed BrtBundleSh record` (#330).
+- Inserting or deleting rows or columns moves the conditional formats that were already in the file; their ranges used to stay where they were.
+- Formulas: `ROW`/`COLUMN` of `INDIRECT`, French and German `CELL` info types, `VLOOKUP`/`HLOOKUP`/`MATCH` edge arguments (a fractional index is truncated, errors are returned, blank keys, wildcards), blank and non-blank criteria, `AND`/`OR` with text arguments, `DEVSQ`/`AVEDEV`, `IMREAL`/`COMPLEX`, `UPPER`/`LOWER`/`SUBSTITUTE`/`REPT`, `ADDRESS`, and nested `SUBTOTAL`/`AGGREGATE`.
+- Number formats: a single conditional section that does not apply, lower-case exponents, scientific formats with `%` or commas, fractions with literals, and `?` padding in grouped numbers.
+- VBA: `c(1)(1)` reads an item of a nested Collection, `Count` works on one, and a `Collection` index past the end is error 9.
+- VBA: `For Each r In rng.Rows` and `.Columns` visits whole rows and columns instead of cells, and `Range(a).Copy Range(b)` fills all of `b`.
+- VBA: assigning an element of a fixed array of a `Type`, and `Format` with `@` placeholders, which pads from the right.
+- Excel-compatible mode: a cell formatted as Text keeps the assigned string, `"1-30"` and `"Jan 31, 2027"` become dates, text that is not a date cannot be assigned to a `Date`, `Single` keeps its precision, numbers read from cells are `Double`, and `TypeName` of literals, conversions and `As Date` variables matches Excel.
+
+## [@elixcee/xlsx 0.2.0] - 2027-01-02
+
+### Changed
+- Writing `.xlsx`/`.xlsm` files, compressing them and formatting numbers now run in Rust/WASM, and the package has no npm dependencies (`ssf` is gone). The documented API is unchanged; `SSF`'s undocumented underscore helpers (except `_table`) and `init_table` are removed.
+- **License:** now `MIT AND Apache-2.0`, because the number formatter is a port of SheetJS's `ssf`.
+- Browser output is compressed, as Node output already was.
+- The bundled engine is `elixcee` 1.12.0.
+
+### Fixed
+- Files with several column widths, conditional formats, data validations or custom fills are written with valid XML and in schema order.
+- A cell with an invalid number format reads without `w` instead of making `read()` throw.
+- `write()` works in an esbuild ESM bundle with the package inlined.
 
 ## [1.11.0] - 2027-01-01
 

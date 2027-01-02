@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "elixcee",
   "display_name": "elixcee Excel workbooks",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Read, edit and recalculate Excel workbooks and run VBA, without Microsoft Excel.",
   "long_description": "Opens .xlsx, .xlsm, .xls, .xlsb, .ods, .csv and other workbooks from one folder you choose, reads and writes cells and formulas, recalculates, and checks or runs VBA in a sandbox. Everything runs on your computer. Saving is off until you turn off \"Read only\".",
   "author": {
