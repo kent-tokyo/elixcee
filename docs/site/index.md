@@ -24,6 +24,10 @@ vm.recalculate()
 print(vm.get_cell(1, 2))               # 20
 ```
 
+The engine is **pure Rust**: the crates, command-line tool, MCP server and
+Python extension build and bundle no C or C++ libraries.
+[What that covers](https://github.com/kent-tokyo/elixcee/blob/main/docs/xlsx-architecture.md#pure-rust).
+
 ## Guides
 
 - [Run Excel VBA macros without Excel](guides/run-vba-without-excel.md) ([日本語](guides/run-vba-without-excel-ja.md), [中文](guides/run-vba-without-excel-zh.md))

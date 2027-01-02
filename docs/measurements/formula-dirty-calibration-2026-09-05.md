@@ -10,7 +10,7 @@ end-to-end workbook or Excel-oracle measurement.
 ## Run
 
 ```text
-cargo run --bin measure_formula_dirty --offline -- 5
+cargo run --example measure_formula_dirty --offline -- 5
 ```
 
 Host: macOS arm64, debug profile, 2026-09-05.
@@ -31,7 +31,7 @@ controlled before/after comparison and release-profile matrix are recorded.
 Command:
 
 ```text
-cargo run --release --bin measure_formula_dirty --offline -- 30
+cargo run --release --example measure_formula_dirty --offline -- 30
 ```
 
 The 30-iteration release run produced the following JSON. Resource counters are

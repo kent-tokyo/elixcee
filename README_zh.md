@@ -5,10 +5,15 @@
 [![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
 
 elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Microsoft Excel，
 即可编辑 `.xlsx`／`.xlsm`、重新计算受支持的公式，并运行或诊断数据处理 VBA。
 项目也提供 CLI 和实验性的 JavaScript/WASM 包。
+
+**引擎为纯 Rust。** Rust crate、CLI、MCP 服务器、Python 扩展和 WASM 模块
+不编译也不捆绑任何 C/C++ 库，CI 会拒绝此类依赖。Python API 层由 Python 编写，
+npm 包目前仍用 JavaScript 写入文件。[详情与例外](docs/xlsx-architecture.md#pure-rust)
 
 当前版本为 `1.11.0`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的

@@ -5,10 +5,16 @@
 [![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
 
 Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を再計算し、
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
 CLIと実験的なJavaScript/WASMパッケージも提供します。
+
+**エンジンはpure Rustです。** Rustクレート、CLI、MCPサーバー、Python拡張、
+WASMモジュールは、C/C++ライブラリのビルドも同梱もしません。そうした依存はCIで
+拒否します。PythonのAPI層はPython製で、npmパッケージのファイル書き込みは現在も
+JavaScriptです。[詳細と例外](docs/xlsx-architecture.md#pure-rust)
 
 現行リリースは`1.11.0`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を

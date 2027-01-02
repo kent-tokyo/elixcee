@@ -6,7 +6,8 @@ as Claude open Excel workbooks, read and write cells and formulas,
 recalculate, run or check VBA, and save the result — headless, without
 Microsoft Excel.
 
-It speaks MCP over stdio and is a single native binary.
+It speaks MCP over stdio and is a single native binary, written in pure Rust
+with no C or C++ libraries built or bundled.
 
 - MCP Registry name: `mcp-name: io.github.kent-tokyo/elixcee`
 

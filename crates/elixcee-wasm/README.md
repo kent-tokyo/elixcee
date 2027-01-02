@@ -2,7 +2,8 @@
 
 `elixcee-wasm` is the Rust/WASM bridge for bounded, headless workbook
 operations. It is designed for browser and Node.js integrations that need the
-same Rust reader and formula/diagnostic behavior without installing Excel.
+same Rust reader and formula/diagnostic behavior without installing Excel. The
+crate and its dependencies are pure Rust, with no C or C++ code.
 
 This is the reusable runtime behind the project's browser
 [Playground](https://kent-tokyo.github.io/elixcee/playground/). The Playground

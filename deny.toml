@@ -1,3 +1,8 @@
+# Check every shipped build: the default features alone leave out the Python
+# extension, legacy formats and decryption.
+[graph]
+all-features = true
+
 [licenses]
 allow = [
   "0BSD",
@@ -14,6 +19,10 @@ allow = [
 # instead of allowing Unicode-3.0 globally.
 exceptions = [
   { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+  # Build-time only, through pyo3-build-config (`python` feature).
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+  # Code page tables from WHATWG (`legacy-formats` feature).
+  { allow = ["BSD-3-Clause"], crate = "encoding_rs" },
 ]
 
 [sources]
@@ -25,3 +34,16 @@ allow-git = []
 [bans]
 multiple-versions = "warn"
 wildcards = "warn"
+# elixcee is pure Rust: no dependency may compile, generate bindings for, or
+# look up a C/C++ library. This covers dev-dependencies too. If this fails,
+# choose a Rust implementation or turn off the feature that brings it in.
+deny = [
+  { crate = "cc", reason = "compiles C/C++" },
+  { crate = "cmake", reason = "compiles C/C++" },
+  { crate = "autotools", reason = "compiles C/C++" },
+  { crate = "cxx-build", reason = "compiles C++" },
+  { crate = "nasm-rs", reason = "compiles assembly" },
+  { crate = "bindgen", reason = "generates bindings to C/C++" },
+  { crate = "pkg-config", reason = "links a system C library" },
+  { crate = "vcpkg", reason = "links a system C library" },
+]

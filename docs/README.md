@@ -46,6 +46,7 @@ replacement.
 | OOXML feature status matrix | [Feature matrix](../compat/ooxml-feature-matrix.json) |
 | JS runtime / types / known differences | [Package](../packages/xlsx/README.md), [types](typescript-compatibility.md), [differences](compatibility-known-defects.md) |
 | JS compatibility target | [Compatibility goal](xlsx-compatibility-goal.md) |
+| What is pure Rust, and what is not | [Architecture](xlsx-architecture.md#pure-rust) |
 | Dependency licensing | [Licensing](licensing.md), [notices](../THIRD_PARTY_NOTICES.md) |
 | Changes by release | [1.x / Unreleased](../CHANGELOG.md), [0.x archive](history/CHANGELOG-0.x.md) |
 | Finished plans and past roadmap entries | [Roadmap evidence](history/ROADMAP-evidence.md), [Parquet/JSONL plan](history/tabular-interchange-plan.md), [2026-09 dependency audit](history/roadmap-dependency-audit-2026-09-10.md) |
