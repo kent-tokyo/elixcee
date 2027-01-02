@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.11.0/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.12.0/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.12.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 [![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
@@ -15,7 +15,7 @@ elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Mic
 不编译也不捆绑任何 C/C++ 库，CI 会拒绝此类依赖。Python API 层由 Python 编写，
 npm 包的读取、写入和数字格式化也使用同一套 Rust 代码，只有 API 层是 JavaScript。[详情与例外](docs/xlsx-architecture.md#pure-rust)
 
-当前版本为 `1.11.0`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
+当前版本为 `1.12.0`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的
 数据处理子集，不保证任意 VBA 或原生 PivotTable 的编辑。
 

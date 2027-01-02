@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.11.0/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.12.0/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.12.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 [![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
@@ -16,7 +16,7 @@ WASMモジュールは、C/C++ライブラリのビルドも同梱もしませ�
 拒否します。npmパッケージの読み込み・書き込み・数値書式も同じRustコードです。
 PythonとJavaScriptのAPI層は、それぞれの言語で書かれています。[詳細と例外](docs/xlsx-architecture.md#pure-rust)
 
-現行リリースは`1.11.0`です。ブラウザーplaygroundでは、範囲選択、セル編集、
+現行リリースは`1.12.0`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
 試せます。限定されたVBAの実行と診断も確認できます。ブラウザー版のVBAは限定された
 データ処理サブセットであり、任意のVBAや

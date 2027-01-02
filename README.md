@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.11.0/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.11.0)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.12.0/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.12.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 [![Pure Rust](https://img.shields.io/badge/pure-Rust-orange?logo=rust)](docs/xlsx-architecture.md#pure-rust)
@@ -18,7 +18,7 @@ that do. The npm package reads, writes and formats numbers in the same Rust code
 The Python and JavaScript API layers are written in their own languages:
 [details and exceptions](docs/xlsx-architecture.md#pure-rust).
 
-The current release is `1.11.0`. The browser playground demonstrates range
+The current release is `1.12.0`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
