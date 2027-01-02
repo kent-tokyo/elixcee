@@ -11,7 +11,7 @@
 // the oracle's own engine."
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { format as elixceeSsfFormat } from '../../packages/xlsx/src/internal/ssf-adapter.cjs';
+import { format as elixceeSsfFormat, SSF as elixceeSsf } from '../../packages/xlsx/src/internal/ssf-adapter.cjs';
 import { classify } from './classify.mjs';
 import { normalize } from './normalize.mjs';
 
@@ -131,6 +131,18 @@ ssfCase('many sections (50 semicolon-separated)', new Array(50).fill('0.00').joi
 ssfCase('many quoted/escaped literals', '"a"0"b"0"c"0"d"0"e"0.00"f"', 42);
 ssfCase('abnormally long numeric string', Number('1'.repeat(300)), 'General');
 ssfCase('crafted deeply-nested conditional format', '[>1][>2][>3]0;[<1]0;0', 5);
+
+// ---- formatBatch: the same texts as format, one value at a time ----
+{
+  const numbers = [0, 1, -1.5, 45000.25, 1e21, NaN, Infinity, -Infinity];
+  for (const fmt of ['General', '#,##0.00', 'yyyy-mm-dd hh:mm', '0.00%;[Red](0.00)', 14]) {
+    assert.deepEqual(elixceeSsf.formatBatch(fmt, numbers), numbers.map((v) => elixceeSsf.format(fmt, v)), `formatBatch ${fmt}`);
+    assert.deepEqual(elixceeSsf.formatBatch(fmt, new Float64Array(numbers)), elixceeSsf.formatBatch(fmt, numbers));
+  }
+  const mixed = [1, 'a', true, null, new Date(Date.UTC(2026, 0, 1))];
+  assert.deepEqual(elixceeSsf.formatBatch('0.00', mixed), mixed.map((v) => elixceeSsf.format('0.00', v)));
+  assert.deepEqual(elixceeSsf.formatBatch('0', []), []);
+}
 
 // ---- summary ----
 console.log('\n=== ssf-format.test.mjs summary ===');

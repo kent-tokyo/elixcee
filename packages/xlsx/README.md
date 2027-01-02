@@ -19,7 +19,7 @@ those UI features are not additional exports from this package.
 | API | Scope |
 |---|---|
 | `utils.*` | All 34 runtime utility exports in the pinned oracle; intentional security/limit differences are documented |
-| `SSF` | Number formatting, a Rust port of SheetJS's `ssf` |
+| `SSF` | Number formatting, a Rust port of SheetJS's `ssf`. `SSF.formatBatch(format, values)` formats a list in one call |
 | `read(data, opts)` | Synchronous WASM-backed input, with no asynchronous initialization step |
 | `readFile` / `readFileSync` | The same Node-only function; normal filesystem errors propagate |
 | `write` | `bookType:"xlsx"`, or `"xlsm"` with opaque `!vbaProject` bytes; output `type:"buffer" / "array" / "base64"` |

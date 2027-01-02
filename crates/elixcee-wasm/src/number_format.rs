@@ -129,16 +129,43 @@ fn date_serial(date: &Date, date1904: bool) -> f64 {
 
 /// `SSF.format(format, value, options)`. `shared` is the table that
 /// `SSF.load` changes.
-#[wasm_bindgen(js_name = ssfFormat)]
-pub fn ssf_format(
+/// [`ssf_format`] over many numbers in one call, so the boundary is crossed
+/// once. Returns the texts as a JSON array.
+#[wasm_bindgen(js_name = ssfFormatNumbers)]
+pub fn ssf_format_numbers(
     format: &JsValue,
-    value: &JsValue,
+    values: &[f64],
     options: &JsValue,
     shared: &JsValue,
 ) -> Result<String, JsValue> {
     let date1904 = option(options, "date1904")?.is_truthy();
+    let code = format_code(format, options, shared)?;
+    let mut out = String::from("[");
+    for (i, &number) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let text = format_number(&code, number, date1904)?;
+        out.push_str(&elixcee::diagnostics::json_string(&text));
+    }
+    out.push(']');
+    Ok(out)
+}
+
+fn format_number(code: &str, number: f64, date1904: bool) -> Result<String, JsValue> {
+    if number.is_nan() {
+        return Ok("#NUM!".into());
+    }
+    if number.is_infinite() {
+        return Ok("#DIV/0!".into());
+    }
+    ssf::format(code, Value::Number(number), date1904).map_err(js_error)
+}
+
+/// The format code behind the first argument of `SSF.format`.
+fn format_code(format: &JsValue, options: &JsValue, shared: &JsValue) -> Result<String, JsValue> {
     let date_format = || option(options, "dateNF").map(|v| v.as_string().filter(|f| !f.is_empty()));
-    let code = if let Some(id) = format.as_f64() {
+    Ok(if let Some(id) = format.as_f64() {
         match date_format()? {
             Some(code) if id == 14.0 => code,
             _ => resolve_id(id, &option(options, "table")?, shared)?,
@@ -148,14 +175,20 @@ pub fn ssf_format(
             (Some(code), Some(date_format)) if code == "m/d/yy" => date_format,
             (code, _) => code.unwrap_or_default(),
         }
-    };
+    })
+}
+
+#[wasm_bindgen(js_name = ssfFormat)]
+pub fn ssf_format(
+    format: &JsValue,
+    value: &JsValue,
+    options: &JsValue,
+    shared: &JsValue,
+) -> Result<String, JsValue> {
+    let date1904 = option(options, "date1904")?.is_truthy();
+    let code = format_code(format, options, shared)?;
     if let Some(number) = value.as_f64() {
-        if number.is_nan() {
-            return Ok("#NUM!".into());
-        } else if number.is_infinite() {
-            return Ok("#DIV/0!".into());
-        }
-        return ssf::format(&code, Value::Number(number), date1904).map_err(js_error);
+        return format_number(&code, number, date1904);
     }
     if let Some(text) = value.as_string() {
         return ssf::format(&code, Value::Text(&text), date1904).map_err(js_error);
