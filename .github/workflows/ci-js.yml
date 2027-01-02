@@ -82,12 +82,16 @@ jobs:
       # install — asserting the resolved paths land in the throwaway node_modules, which is
       # what distinguishes this from every other test here (all of which reach the package
       # by relative path into packages/xlsx/src). It also logs the packed tarball size.
-      # Needs network: `npm install` of the tarball fetches its `ssf` runtime dependency.
       # Lives in this job rather than `wasm` because it exercises the committed artifact and
       # benefits from running on both Node versions in the matrix.
       - name: packages/xlsx — packed-tarball consumer smoke (real npm install from a .tgz)
         working-directory: packages/xlsx
         run: npm run pack:consumer
+
+      # Written parts that Excel's schema is stricter about than this package's reader.
+      - name: packages/xlsx — written parts and number formats
+        working-directory: packages/xlsx
+        run: npm run write:parts
 
       # 1900/1904 date-system round trip. The fixture workbooks are authored by
       # openpyxl (an independent writer) and the output is re-read by openpyxl,

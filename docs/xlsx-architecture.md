@@ -4,8 +4,8 @@
 
 The root `elixcee` crate owns the Rust workbook model, hand-written XML reader,
 formula engine, VBA parser/VM, and ZIP-based writer. `elixcee-types` contains
-shared value types. The JavaScript package uses `elixcee-wasm` for reading;
-its public write APIs use a separate JavaScript OOXML/ZIP writer.
+shared value types. The JavaScript package uses `elixcee-wasm` for reading,
+writing and number formatting.
 
 Runtime dependencies are intentionally small: `zip` is used for workbook
 containers and PyO3 is optional for the Python feature. XML parsing and the VBA
@@ -28,9 +28,10 @@ Outside that boundary:
 - The Python package includes API layers written in Python (`elixcee.openpyxl`,
   `.pandas`, `.csv`, `.jsonl`, `.parquet`). Parquet needs the optional
   `pyarrow`, which is C++.
-- `@elixcee/xlsx` reads through Rust/WASM, but writes and formats numbers in
-  JavaScript (its own writer and the `ssf` package). In Node, Deflate is
-  Node's zlib.
+- `@elixcee/xlsx` reads, writes, compresses and formats numbers in Rust/WASM.
+  The SheetJS-shaped API around it is JavaScript: option handling, and the
+  `utils` functions that work on plain JavaScript objects. It has no npm
+  dependencies.
 - The fuzz targets (libFuzzer) and the cross-library benchmarks build C or C++.
   They are separate workspaces and are never shipped.
 
@@ -39,7 +40,7 @@ Outside that boundary:
 Native: workbook → Rust reader → VM/workbook model → Rust writer → file.
 CLI and Python wrap that native path.
 
-JavaScript: bytes → Rust/WASM reader → JS workbook object → JS writer → bytes.
+JavaScript: bytes → Rust/WASM reader → JS workbook object → Rust/WASM writer → bytes.
 Node file APIs wrap these byte APIs; browsers use in-memory APIs only.
 
 The VM uses 1-based row and column coordinates at its public boundaries, as
@@ -119,8 +120,8 @@ and complex defined-name expressions remain outside the browser bridge scope.
 The optional `@elixcee/xlsx/runtime` subpath exposes the same shared calculation
 functions plus stateful `WorkbookEditor` in Node and browser package conditions.
 `WorkbookEditor` exposes bounded typed cell writes (`setNumber`, `setString`, and
-`setBoolean`) with worksheet coordinate validation; OOXML writing remains the
-responsibility of the JavaScript writer.
+`setBoolean`) with worksheet coordinate validation. It does not save files;
+`writeWorkbook` does, from a SheetJS-shaped workbook object.
 The vendored WASM payload has an intentional baseline and a 10% growth gate in
 `scripts/wasm-smoke.mjs`; a baseline update requires a reviewed implementation
 change.
@@ -135,7 +136,7 @@ budget separation, failure cleanup, and independently measured memory scaling.
 embedded WASM and is intended for bundled applications. It is published as the
 independently versioned `@elixcee/xlsx` package. The reusable Rust runtime is
 distributed separately through `elixcee`, while the WASM bridge is published as
-`elixcee-wasm`; neither crate is itself a browser UI or a complete XLSX writer.
+`elixcee-wasm`; neither crate is itself a browser UI.
 
 The native Rust and Python readers expose the same cooperative read controls:
 the default total work budget is 2 GiB-equivalent units, Python additionally

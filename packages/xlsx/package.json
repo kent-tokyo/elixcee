@@ -4,7 +4,7 @@
   "private": false,
   "description": "Drop-in-compatible reimplementation of xlsx (SheetJS) with bounded XLSX/XLSM read-write, formula calculation, and opaque VBA-project preservation. See README.md for exact scope.",
   "keywords": ["excel", "xlsx", "xlsm", "spreadsheet", "sheetjs", "formula", "vba", "wasm"],
-  "license": "MIT",
+  "license": "(MIT AND Apache-2.0)",
   "homepage": "https://github.com/kent-tokyo/elixcee/tree/main/packages/xlsx",
   "repository": {
     "type": "git",
@@ -36,10 +36,8 @@
     }
   },
   "browser": {
-    "./src/internal/wasm/elixcee_wasm.node.cjs": false,
-    "./src/internal/deflate-node.cjs": false,
-    "fs": false,
-    "zlib": false
+    "./src/internal/wasm/elixcee_wasm.node.cjs": "./src/internal/wasm/elixcee_wasm.browser.mjs",
+    "fs": false
   },
   "sideEffects": false,
   "engines": {
@@ -48,6 +46,7 @@
   "files": [
     "src",
     "LICENSE",
+    "LICENSE-APACHE-2.0",
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
@@ -55,6 +54,7 @@
     "typecheck:no-dom": "tsc --noEmit -p tsconfig.no-dom.json",
     "audit:pack": "node scripts/audit-pack-contents.mjs",
     "wasm:smoke": "node scripts/wasm-smoke.mjs",
+    "write:parts": "node test/write-parts.mjs",
     "chart:smoke": "node test/chart-roundtrip.mjs",
     "formula:spill": "node test/formula-spill.mjs",
     "date1904:smoke": "node test/date1904-roundtrip.mjs",
@@ -80,8 +80,5 @@
   "devDependencies": {
     "esbuild": "^0.28",
     "typescript": "^5"
-  },
-  "dependencies": {
-    "ssf": "0.11.2"
   }
 }

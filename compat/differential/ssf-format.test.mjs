@@ -2,10 +2,7 @@
 // real oracle's bundled format engine (XLSX.SSF.format, xlsx.js's inline SSF_format —
 // NOT the standalone `ssf` package, which is a different export surface even though
 // confirmed behaviorally identical) against packages/xlsx/src/internal/ssf-adapter.cjs
-// (the thin wrapper around the `ssf@0.11.2` runtime dependency this package actually
-// ships). This is the same 819+ case comparison run once, ad hoc, before deciding to
-// take `ssf` as a dependency — kept here permanently as the regression guard for that
-// decision and for any future backend swap (see docs/xlsx-architecture.md).
+// (the facade over the Rust port in crates/elixcee-wasm/src/ssf.rs).
 //
 // Tests the internal adapter directly, not through format_cell — format_cell's own
 // cell-level orchestration (caching, BErr lookup, the two-try fallthrough) is covered by

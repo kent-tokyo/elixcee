@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as XLSX from '../src/index.mjs';
-import { buildXlsxZipEntries } from '../src/internal/xlsx-writer.cjs';
+import { zipEntries } from './zip-entries.mjs';
 import { extractZipEntry } from '../../../playground/src/zip-budget.js';
 
 const vbaProject = Uint8Array.from([0x00, 0x01, 0x02, 0x4d, 0x5a]);
@@ -9,7 +9,7 @@ XLSX.book_append_sheet(workbook, XLSX.aoa_to_sheet([['macro-safe', 42]]), 'Sheet
 workbook['!vbaProject'] = vbaProject;
 
 const bytes = XLSX.write(workbook, { bookType: 'xlsm', type: 'buffer' });
-const entries = buildXlsxZipEntries(workbook);
+const entries = zipEntries(bytes);
 const entryText = (name) => new TextDecoder().decode(entries.find((entry) => entry.name === name).data);
 assert.ok(entries.some((entry) => entry.name === 'xl/vbaProject.bin'));
 assert.match(entryText('[Content_Types].xml'), /macroEnabled\.main\+xml/);

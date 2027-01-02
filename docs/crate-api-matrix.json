@@ -13,8 +13,8 @@
       "name": "elixcee-wasm",
       "kind": "wasm-bindgen-crate",
       "runtime": ["wasm32-unknown-unknown", "browser", "node"],
-      "provides": ["bounded-xlsx-read", "formula-calculate", "diagnostics", "typed-workbook-editor", "undo-redo"],
-      "doesNotProvide": ["spreadsheet-ui", "xlsx-writer", "arbitrary-vba-execution", "filesystem", "network"],
+      "provides": ["bounded-xlsx-read", "bounded-xlsx-write", "number-format", "formula-calculate", "diagnostics", "typed-workbook-editor", "undo-redo"],
+      "doesNotProvide": ["spreadsheet-ui", "arbitrary-vba-execution", "filesystem", "network"],
       "coordinates": "1-based"
     },
     {

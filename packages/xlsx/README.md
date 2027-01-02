@@ -5,7 +5,8 @@ native Rust/Python runtime. Install it with `npm install @elixcee/xlsx`.
 It is one package surface of elixcee's broader headless workbook automation
 project, not the native Rust/Python VBA runtime and not a complete Excel clone.
 Targets the documented subset of SheetJS `xlsx@0.20.3` behavior, not a complete drop-in replacement.
-Reads use the Rust/WASM bridge; writes use a separate JavaScript OOXML/ZIP writer.
+Reading, writing, ZIP compression and number formatting run in Rust compiled to
+WASM; the SheetJS-shaped API around them is JavaScript. No npm dependencies.
 The parent Rust/Python version does not describe this package's publication status.
 
 The browser Playground is a separate client-only application built on this
@@ -18,7 +19,7 @@ those UI features are not additional exports from this package.
 | API | Scope |
 |---|---|
 | `utils.*` | All 34 runtime utility exports in the pinned oracle; intentional security/limit differences are documented |
-| `SSF` | Number formatting through `ssf@0.11.2` |
+| `SSF` | Number formatting, a Rust port of SheetJS's `ssf` |
 | `read(data, opts)` | Synchronous WASM-backed input, with no asynchronous initialization step |
 | `readFile` / `readFileSync` | The same Node-only function; normal filesystem errors propagate |
 | `write` | `bookType:"xlsx"`, or `"xlsm"` with opaque `!vbaProject` bytes; output `type:"buffer" / "array" / "base64"` |
@@ -101,15 +102,15 @@ step is needed. Browser consumption assumes a bundler, not a bare script import.
 |---|---|
 | Native Node CJS/ESM imports | Synchronous reader and file APIs |
 | esbuild Node CJS bundle | Reader, file APIs, and writer |
-| esbuild Node ESM bundle | Keep this package external when using file APIs or write, so Node resolves fs/zlib |
-| Browser bundle | In-memory read/write; ZIP output is STORED (uncompressed), unlike Node DEFLATE |
+| esbuild Node ESM bundle | Keep this package external when using file APIs, so Node resolves `fs` |
+| Browser bundle | In-memory read/write |
 | Browser validation | Chromium smoke coverage; Safari is not verified |
 
 ## Verification
 
 From this package directory, run `npm run typecheck`, `npm run typecheck:no-dom`,
 `npm run wasm:smoke`, `npm run xlsm:smoke`, `npm run xlsm:reopen:smoke`,
-`npm run comment:smoke`, `npm run pivot:smoke`, and
+`npm run comment:smoke`, `npm run pivot:smoke`, `npm run write:parts`,
 `npm run audit:pack`, and `npm run pack:consumer`. The XLSM reopen check uses
 the repository's real VBA fixture and LibreOffice when installed; it is not an
 Excel-oracle result.
@@ -123,5 +124,7 @@ Historical test counts are not a guarantee about the current checkout.
 
 ## License and architecture
 
-[MIT license](LICENSE); [third-party notices](THIRD_PARTY_NOTICES.md).
+[MIT license](LICENSE), except the number formatter, which is derived from
+SheetJS code under the [Apache License 2.0](LICENSE-APACHE-2.0);
+[third-party notices](THIRD_PARTY_NOTICES.md).
 See [architecture](../../docs/xlsx-architecture.md) for the Rust/Python/JS boundaries.

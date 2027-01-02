@@ -35,16 +35,9 @@
 //      10% gate (override with ELIXCEE_WASM_SIZE_GATE_PCT for an explicitly reviewed
 //      measurement). The baseline is never auto-written. Also written to
 //      $GITHUB_STEP_SUMMARY when set.
-//   7. write()'s Node-builtin bundling posture — a DIFFERENT concern from 1-6 above.
-//      write()/readFile()/readFileSync() reach a lazy `require('zlib')`/`require('fs')`
-//      at call time (see src/internal/zip-writer.cjs's doc comment), which is fine for
-//      Node and for an esbuild CJS bundle, but an esbuild ESM bundle can never
-//      synchronously require() anything reached through CJS-origin code — confirmed here
-//      both ways: inlining this package into an ESM bundle and then calling write() must
-//      still throw (pinning the known esbuild limitation so a future esbuild/toolchain
-//      change that silently "fixes" or re-breaks it doesn't go unnoticed), while marking
-//      the package `external` (the documented, correct consumer pattern — see README.md's
-//      "Bundling" section) must let write() run to completion in both CJS and ESM output.
+//   7. write() runs from an esbuild bundle, CJS and ESM, both with this package inlined
+//      and with it marked `external`. It needs no Node builtin, so an ESM bundle, where
+//      esbuild cannot provide `require`, works too.
 //
 // Run: `node scripts/wasm-smoke.mjs` from packages/xlsx/ (needs esbuild installed —
 // `npm ci` first).
@@ -343,45 +336,17 @@ function bundleAndRunWrite(format, ext, external) {
 }
 
 function runWriteBundle(bundlePath, format, external) {
-  if (external) {
-    // The documented, correct consumer pattern — must always run to completion.
-    execFileSync(process.execPath, [bundlePath], { cwd: PKG_DIR, stdio: 'inherit' });
-    return;
-  }
-  // Inlined: CJS must run fine (real `require` exists at runtime); ESM must still throw
-  // the known "Dynamic require" error (see this script's step-6 doc comment above) — a
-  // pinned regression check, not a wish, so a toolchain change that alters this behavior
-  // gets noticed rather than silently drifting.
-  let threw = false;
-  try {
-    execFileSync(process.execPath, [bundlePath], { stdio: 'pipe' });
-  } catch (e) {
-    threw = true;
-    if (!/Dynamic require/.test(String(e.stderr))) {
-      throw new Error(`inlined ${format} bundle failed for an unexpected reason:\n${e.stderr}`);
-    }
-  }
-  if (format === 'esm' && !threw) {
-    throw new Error(
-      'inlined ESM bundle calling write() unexpectedly SUCCEEDED — the known esbuild ' +
-        '"Dynamic require" limitation may have been fixed upstream, or this package\'s ' +
-        'require()-of-Node-builtins pattern changed; re-check README.md\'s Bundling ' +
-        'section and this script\'s doc comment for step 7.',
-    );
-  }
-  if (format === 'cjs' && threw) {
-    throw new Error('inlined CJS bundle calling write() unexpectedly failed');
-  }
-  console.log(`  ${format} inlined bundle behaved as expected (${threw ? 'threw' : 'ran'})`);
+  execFileSync(process.execPath, [bundlePath], { cwd: external ? PKG_DIR : undefined, stdio: 'inherit' });
+  console.log(`  ${format} ${external ? 'externalized' : 'inlined'} bundle ran`);
 }
 
-step('7a. inlined ESM bundle + write() — must still throw (known esbuild limitation)', () =>
+step('7a. inlined ESM bundle + write() — must run', () =>
   bundleAndRunWrite('esm', 'mjs', false),
 );
-step('7b. inlined CJS bundle + write() — must run (CJS `require` works normally)', () =>
+step('7b. inlined CJS bundle + write() — must run', () =>
   bundleAndRunWrite('cjs', 'cjs', false),
 );
-step('7c. externalized ESM bundle + write() — must run (the documented consumer pattern)', () =>
+step('7c. externalized ESM bundle + write() — must run', () =>
   bundleAndRunWrite('esm', 'mjs', true),
 );
 step('7d. externalized CJS bundle + write() — must run', () => bundleAndRunWrite('cjs', 'cjs', true));

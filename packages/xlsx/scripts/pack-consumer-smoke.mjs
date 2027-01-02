@@ -22,8 +22,7 @@
 // path rather than installing a second copy into the throwaway project, so the version
 // under test is exactly the version `npm run typecheck` uses).
 //
-// Network: `npm install` of the tarball fetches its one runtime dependency (`ssf`) from the
-// registry. This check is not offline-safe, unlike every other script here.
+// The package has no runtime dependencies, so installing the tarball needs no network.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -136,9 +135,9 @@ step('2. npm install the tarball into a throwaway package', () => {
 });
 
 // write() round-trips through THIS consumer's own installed copy (require('@elixcee/xlsx')
-// again inside the probe, not the parent script's) — the point being that write()'s lazy
-// require('zlib') actually resolves correctly from inside a real installed node_modules
-// tree, not just from this repo's own source layout.
+// again inside the probe, not the parent script's) — the point being that the WASM writer
+// loads from inside a real installed node_modules tree, not just from this repo's own
+// source layout.
 const WRITE_ROUNDTRIP = `
 const wbOut = XLSX.book_new();
 XLSX.book_append_sheet(wbOut, XLSX.aoa_to_sheet([[1, 'two', true]]), 'Written');

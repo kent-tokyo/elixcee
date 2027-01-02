@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as XLSX from '../src/index.mjs';
-import { buildXlsxZipEntries } from '../src/internal/xlsx-writer.cjs';
+import { zipEntries } from './zip-entries.mjs';
 
 const workbook = {
   SheetNames: ['Sheet1'],
@@ -20,7 +20,7 @@ const workbook = {
 };
 
 const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-const chartEntry = buildXlsxZipEntries(workbook).find(({ name }) => name === 'xl/charts/chart1.xml');
+const chartEntry = zipEntries(bytes).find(({ name }) => name === 'xl/charts/chart1.xml');
 assert.ok(chartEntry);
 const chartXml = new TextDecoder().decode(chartEntry.data);
 assert.match(chartXml, /<c:(?:strRef|numRef)>/);

@@ -13,7 +13,7 @@ elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Mic
 
 **引擎为纯 Rust。** Rust crate、CLI、MCP 服务器、Python 扩展和 WASM 模块
 不编译也不捆绑任何 C/C++ 库，CI 会拒绝此类依赖。Python API 层由 Python 编写，
-npm 包目前仍用 JavaScript 写入文件。[详情与例外](docs/xlsx-architecture.md#pure-rust)
+npm 包的读取、写入和数字格式化也使用同一套 Rust 代码，只有 API 层是 JavaScript。[详情与例外](docs/xlsx-architecture.md#pure-rust)
 
 当前版本为 `1.11.0`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的
@@ -45,7 +45,7 @@ CLI二进制文件可从[GitHub Releases](https://github.com/kent-tokyo/elixcee/
 
 可复用的 Rust crate 包括 `elixcee`（原生/Python runtime）和
 `elixcee-wasm`（浏览器/Node.js runtime bridge）。playground是独立的静态
-Web应用：它把 WASM runtime、JavaScript XLSX writer 和 Excel风格界面组合在一起。
+Web应用：它把 WASM runtime 和 Excel风格界面组合在一起。
 [elixcee-wasm API文档](https://docs.rs/elixcee-wasm)可单独查看。
 浏览器／Node.js 的 JavaScript 包使用独立版本号，可通过
 `npm install @elixcee/xlsx` 安装。

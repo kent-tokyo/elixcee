@@ -26,6 +26,7 @@ const PKG_DIR = path.resolve(DIR, '..');
 // promises.
 const REQUIRED_FILES = [
   'LICENSE',
+  'LICENSE-APACHE-2.0',
   'README.md',
   'THIRD_PARTY_NOTICES.md',
   'package.json',
