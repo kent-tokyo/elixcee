@@ -245,9 +245,15 @@ impl<X: Backend> Engine<X> {
                     self.variables.insert(var.clone(), record);
                 } else if scalar_type(type_name) == Some(ScalarType::Date) {
                     // Only the declared type is recorded: the variable starts
-                    // out Empty, like an untyped one.
+                    // out Empty, like an untyped one, but date 0 (as in Excel)
+                    // in the Excel-compatible mode.
                     self.vba.typed_locals.insert(var.clone(), ScalarType::Date);
-                    self.variables.entry(var.clone()).or_insert(Variant::Empty);
+                    let start = if self.vba.excel_compat {
+                        Variant::Date(0)
+                    } else {
+                        Variant::Empty
+                    };
+                    self.variables.entry(var.clone()).or_insert(start);
                 } else if let Some(ty) = scalar_type(type_name) {
                     if self.vba.typed_locals.insert(var.clone(), ty).is_none() {
                         self.variables

@@ -253,7 +253,8 @@ pub(super) fn func_lookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     }
     let lookup = collect_values(&args[1], cells)?;
     let result = if args.len() == 3 {
-        if expression_shape(&args[2], cells)? != lookup_shape {
+        let shape = expression_shape(&args[2], cells)?;
+        if shape != lookup_shape && shape.0 != 1 && shape.1 != 1 {
             return Ok(Variant::Error(ExcelError::Value));
         }
         collect_values(&args[2], cells)?
@@ -361,14 +362,30 @@ pub(super) fn func_xmatch(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
 
 // ── Info functions ────────────────────────────────────────────────────────────
 
+/// Answers `test` for the argument's value, or for each element of an array
+/// inside an array formula. An argument that cannot be a single value is
+/// `#VALUE!`, which the `IS` functions report on rather than fail with.
+fn each_operand(expr: &FormulaExpr, cells: &CellMap, test: impl Fn(&Variant) -> bool) -> Variant {
+    match operator_operand(expr, cells).map(|(value, _)| value) {
+        Ok(Variant::Array(items)) => Variant::Array(
+            items
+                .iter()
+                .map(|item| Variant::Boolean(test(item)))
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        Ok(value) => Variant::Boolean(test(&value)),
+        Err(_) => Variant::Boolean(test(&Variant::Error(ExcelError::Value))),
+    }
+}
+
 pub(super) fn func_isblank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISBLANK requires 1 argument".into());
     }
-    Ok(Variant::Boolean(matches!(
-        evaluate(&args[0], cells)?,
-        Variant::Empty
-    )))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Empty)
+    }))
 }
 
 pub(super) fn func_isformula(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -527,10 +544,9 @@ pub(super) fn func_iserror(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if args.len() != 1 {
         return Err("ISERROR requires 1 argument".into());
     }
-    Ok(Variant::Boolean(matches!(
-        evaluate(&args[0], cells),
-        Ok(Variant::Error(_)) | Err(_)
-    )))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Error(_))
+    }))
 }
 
 /// ISERR: an error other than #N/A.
@@ -578,20 +594,18 @@ pub(super) fn func_istext(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.len() != 1 {
         return Err("ISTEXT requires 1 argument".into());
     }
-    Ok(Variant::Boolean(matches!(
-        evaluate(&args[0], cells)?,
-        Variant::Str(_)
-    )))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Str(_))
+    }))
 }
 
 pub(super) fn func_islogical(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISLOGICAL requires 1 argument".into());
     }
-    Ok(Variant::Boolean(matches!(
-        evaluate(&args[0], cells)?,
-        Variant::Boolean(_)
-    )))
+    Ok(each_operand(&args[0], cells, |v| {
+        matches!(v, Variant::Boolean(_))
+    }))
 }
 
 pub(super) fn func_isnontext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

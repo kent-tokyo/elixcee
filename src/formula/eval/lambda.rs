@@ -635,7 +635,13 @@ pub(super) fn indirect_target(
     } else {
         parse_r1c1_range(addr.trim())
     };
-    let Some(((r1, c1), (r2, c2))) = reference else {
+    // "8:8" and "H:H": whole rows or columns, stopping at the last used cell.
+    let whole = if reference.is_none() && a1 {
+        without_anchors_lines(addr.trim())
+    } else {
+        None
+    };
+    let Some(((r1, c1), (r2, c2))) = reference.or(whole) else {
         return Ok(None);
     };
     // Inside a workbook recalculation every sheet sits at a row offset; an
@@ -657,13 +663,59 @@ pub(super) fn indirect_target(
 
 pub(super) type Corners = ((u32, u32), (u32, u32));
 
+/// A `"3:5"` or `"B:C"` address as corners, with the open side bounded by
+/// `WHOLE_LINE_LIMIT` cells.
+fn without_anchors_lines(addr: &str) -> Option<Corners> {
+    const ROW_LIMIT: u32 = 65_536;
+    const COL_LIMIT: u32 = 256;
+    let (first, second) = addr.split_once(':')?;
+    let first = first.trim().trim_start_matches('$');
+    let second = second.trim().trim_start_matches('$');
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+            .filter(|&row| row > 0 && row <= 1_048_576)
+    };
+    if let (Some(r1), Some(r2)) = (number(first), number(second)) {
+        return Some(((r1, 1), (r2, COL_LIMIT)));
+    }
+    let column = |text: &str| {
+        (!text.is_empty() && text.len() <= 3 && text.bytes().all(|b| b.is_ascii_alphabetic()))
+            .then(|| {
+                text.bytes().fold(0, |n, b| {
+                    n * 26 + u32::from(b.to_ascii_uppercase() - b'A') + 1
+                })
+            })
+            .filter(|&col| col <= 16_384)
+    };
+    let (c1, c2) = (column(first)?, column(second)?);
+    Some(((1, c1), (ROW_LIMIT, c2)))
+}
+
 pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some((((r1, c1), (r2, c2)), offset)) = indirect_target(args, cells)? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
+    let (top, bottom) = (r1.min(r2), r1.max(r2));
+    let (left, right) = (c1.min(c2), c1.max(c2));
+    // A range this large is a whole row or column: stop at the last used cell.
+    let (bottom, right) = if u64::from(bottom - top + 1) * u64::from(right - left + 1) > 4096 {
+        let used = cells
+            .keys()
+            .filter(|&&(row, col)| {
+                (top + offset..=bottom + offset).contains(&row) && (left..=right).contains(&col)
+            })
+            .fold((top + offset, left), |(r, c), &(row, col)| {
+                (r.max(row), c.max(col))
+            });
+        (used.0 - offset, used.1)
+    } else {
+        (bottom, right)
+    };
     let mut values = Vec::new();
-    for row in r1.min(r2)..=r1.max(r2) {
-        for col in c1.min(c2)..=c1.max(c2) {
+    for row in top..=bottom {
+        for col in left..=right {
             values.push(cell_val(cells, row + offset, col));
         }
     }

@@ -107,12 +107,12 @@ KNOWN |= {
     "b3_type_03": "Excel for Mac cuts TypeName(Array()) to 'V()'",
     "b3_text2_02": "Excel for Mac returns '___' for accented text in a case's source",
     "b3_type_02": "TypeName(Range(\"A1\")) sees the value, not the Range",
-    "b3_assignerr_06": "a Date variable that was never assigned is Empty",
     "b3_err_13": "Integer literals are not multiplied as Integers",
     "b3_arr_06": "a small integer literal is a Long",
-    "b3_assign_05": "\"$5\" does not give the cell a currency format",
+    "b3_assignerr_06": "the date 0 is written to the cell as a date, not the number 0",
 }
 DEFAULT_ONLY |= {
+    "b3_assign_05": "a cell keeps assigned text as text",
     "b3_text_00": "differs from Excel with the 1.x defaults",
     "b3_text_02": "differs from Excel with the 1.x defaults",
     "b3_text_03": "differs from Excel with the 1.x defaults",

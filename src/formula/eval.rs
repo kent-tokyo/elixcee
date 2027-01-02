@@ -867,7 +867,14 @@ fn evaluate_expr(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String>
             if implicit_intersection() && takes_arrays(name) {
                 return with_implicit_intersection(false, || eval_func(name, args, cells));
             }
-            range_cache::shared_result(name, args, cells, || eval_func(name, args, cells))
+            match range_cache::shared_result(name, args, cells, || eval_func(name, args, cells)) {
+                // A function's name with no parentheses, such as `=VLOOKUP`,
+                // names nothing.
+                Err(message) if args.is_empty() && message.contains(" requires ") => {
+                    Ok(Variant::Error(ExcelError::Name))
+                }
+                result => result,
+            }
         }
         FormulaExpr::Call { callee, args } => evaluate_lambda_call(callee, args, cells),
     }

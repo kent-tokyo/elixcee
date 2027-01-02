@@ -14,7 +14,7 @@ Reads only committed or freshly generated result files; runs nothing:
 * the numbers CI enforces on every pull request against recorded Excel results:
   the known differences listed in compat/oracle-excel-mac/vba_business.py and
   the --min-matches floors of tests/python/test_formula_parity.py in ci.yml;
-* the real-workbook totals in compat/realworld/RESULTS.md.
+* the real-workbook totals in compat/realworld/formula-results.json.
 
 Usage: python3 -B scripts/compat-metrics.py [--markdown OUT.md] [--json OUT.json]
 Without options it prints the Markdown report.
@@ -115,20 +115,14 @@ def enforced_excel_matches() -> dict:
 
 
 def real_workbooks() -> dict | None:
-    text = (COMPAT / "realworld" / "RESULTS.md").read_text(encoding="utf-8")
-    found = re.search(
-        r"## Formulas that differ from Excel's saved value \((\S+)\)\s+"
-        r"`report --verify` over the ([\d,]+) public files: ([\d,]+) formulas compared, "
-        r"([\d,]+)\s+differ \([^;]*; ([\d,]+) not compared",
-        text,
-    )
-    if found is None:
-        print("compat/realworld/RESULTS.md: formula totals not found", file=sys.stderr)
+    path = COMPAT / "realworld" / "formula-results.json"
+    if not path.is_file():
+        print(f"{path}: formula totals not found", file=sys.stderr)
         return None
-    date, *numbers = found.groups()
-    files, compared, differ, skipped = (int(n.replace(",", "")) for n in numbers)
-    return {"date": date, "files": files, "compared": compared, "differ": differ,
-            "not_compared": skipped}
+    found = load(path)
+    return {"date": found["date"], "files": found["files"], "compared": found["compared"],
+            "differ": found["mismatched"],
+            "not_compared": found["not_compared_volatile"] + found["not_compared_failed"]}
 
 
 def public_reopen() -> dict | None:

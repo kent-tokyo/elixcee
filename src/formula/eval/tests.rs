@@ -2199,9 +2199,10 @@ fn test_lookup_xmatch() {
         calc("=LOOKUP(2,A1:A3,B1:B2)", &c),
         Variant::Error(ExcelError::Value)
     );
+    // The result vector may run across while the lookup vector runs down.
     assert_eq!(
-        calc("=LOOKUP(2,A1:A3,B1:D1)", &c),
-        Variant::Error(ExcelError::Value)
+        calc("=LOOKUP(1,A1:A3,B1:D1)", &c),
+        Variant::Str("one".into())
     );
     assert_eq!(calc("=XMATCH(2,A1:A3,0)", &c), Variant::Integer(2));
     assert_eq!(calc("=XMATCH(2,A1:A3)", &c), Variant::Integer(2));
@@ -6209,7 +6210,7 @@ fn test_text_and_base_conversion_functions() {
     );
     assert_eq!(
         calc("=DOLLAR(-1234.5,2)", &cells),
-        Variant::Str("-$1,234.50".into())
+        Variant::Str("($1,234.50)".into())
     );
     assert_eq!(calc("=BASE(255,16,4)", &cells), Variant::Str("00FF".into()));
     assert_eq!(calc("=DECIMAL(\"FF\",16)", &cells), Variant::Integer(255));
@@ -6944,5 +6945,52 @@ fn forecast_ets_extrapolates_a_linear_trend() {
     assert_eq!(
         calc("=FORECAST.ETS.SEASONALITY(B1:B10,A1:A10)", &cells),
         Variant::Integer(0)
+    );
+}
+
+#[test]
+fn real_workbook_differences_from_the_1_12_review() {
+    let cells = cells_from(&[
+        ((1, 1), Variant::Integer(1)),
+        ((2, 1), Variant::Integer(2)),
+        ((3, 1), Variant::Integer(3)),
+        ((1, 2), Variant::Str("one".into())),
+        ((1, 3), Variant::Str("two".into())),
+        ((1, 4), Variant::Str("three".into())),
+    ]);
+    // A result vector across, a lookup vector down.
+    assert_eq!(
+        calc("=LOOKUP(2,A1:A3,B1:D1)", &cells),
+        Variant::Str("two".into())
+    );
+    assert_eq!(
+        calc("=DOLLAR(-1,2)", &cells),
+        Variant::Str("($1.00)".into())
+    );
+    assert_eq!(
+        calc("=WEEKNUM(45000,-1)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+    assert_eq!(calc("=VLOOKUP", &cells), Variant::Error(ExcelError::Name));
+    assert_eq!(
+        calc("=ISBLANK(A1:A3)", &cells),
+        Variant::Array(vec![Variant::Boolean(false); 3].into())
+    );
+    assert_eq!(
+        calc("=FIXED(1,2,\"invalid\")", &cells),
+        Variant::Error(ExcelError::Value)
+    );
+    // Whole rows stop at the last used cell.
+    assert_eq!(
+        calc("=ROWS(INDIRECT(\"1:1\"))", &cells),
+        Variant::Integer(1)
+    );
+    // Past the last column, so a name rather than a cell.
+    assert_eq!(
+        fparse("=title1").unwrap(),
+        FormulaExpr::FuncCall {
+            name: "TITLE1".into(),
+            args: vec![]
+        }
     );
 }

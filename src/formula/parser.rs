@@ -1116,6 +1116,9 @@ impl FormulaParser {
                 // Function name includes trailing digits (e.g. LOG10, ATAN2, MODE.MULT)
                 name.push_str(&trailing_digits);
                 // Fall through to function-call handling below
+            } else if col_letters_to_num(&name) > 16_384 {
+                // `title1`: past the last column, so a defined name.
+                name.push_str(&trailing_digits);
             } else {
                 // Cell reference: name = column letters, trailing_digits = row number
                 let col = col_letters_to_num(&name);

@@ -216,6 +216,13 @@ pub fn excel_cell_input(text: &str, _locale: formula::FormulaLocale, today: i64)
     if trimmed.eq_ignore_ascii_case("false") {
         return Variant::Boolean(false);
     }
+    // "$5" is a Currency amount.
+    if let Some(amount) = trimmed.strip_prefix('$')
+        && let Some(value) = parse_vba_numeric(amount, formula::FormulaLocale::EnUs)
+        && (value * 10_000.0).abs() < i64::MAX as f64
+    {
+        return Variant::Currency((value * 10_000.0).round() as i64);
+    }
     let (number, scale) = match trimmed.strip_suffix('%') {
         Some(number) => (number, 0.01),
         None => (trimmed, 1.0),
