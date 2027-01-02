@@ -1,0 +1,284 @@
+elixcee main benchmark run on Apple M4, 2027-01-03 (raw data in this folder)
+
+"main" is commit 49194914 (49194914 reports version 1.12.0 and is four commits after the v1.12.0 tag, 294104f0).
+It is not the v1.12.0 release itself.
+
+HOST
+ProductName: macOS ProductVersion: 27.2.1 BuildVersion: 26B131
+chip: Apple M4, 10 cores, 16 GiB
+rustc 1.100.0 (0ef1bc386 2026-11-09); cargo 1.100.0 (3acc79c0c 2026-11-05); Python 3.13.6; maturin 1.17.3
+.NET SDK 10.0.400; node v24.5.0, npm 11.5.1; LibreOffice 26.2.5.2 cd7284b4cbbfeb507e630c1aac019f4157393acb
+power: AC before every suite (see run log); caffeinate -is held during the run
+
+SOURCES
+main  = 4919491495db2a0535c6d83baa368b7070f8700d (source and benchmark scripts)
+v1110 = 2f4f4951ad592ad284902aacb4fe38b7aa0e6afa (Release elixcee 1.11.0), v132 = 28e6acfbd344c29a61718904e2647066e9a53625 (Release elixcee 1.3.2)
+v1.3.2 and v1.11.0 were not rebuilt: the binaries and venvs of the 1.11.0 run were reused after their SHA-256 matched raw-1.11.0/env-1.11.0.txt.
+elixcee.__file__ = /private/tmp/bench-1120/venv/lib/python3.13/site-packages/elixcee/__init__.py (version 1.12.0)
+
+SHA-256
+168870a94103c0e038501432b77a284e75f24fcb21a3d32910dcc213efd5e471  main/target/release/elixcee
+591ed53606868e30c919a14e552655e9e3f448357f9eefd0a5ecc3cf91caa28b  main/target/release/elixcee-mcp
+129b232a85da0a76203029cd1827a641530349c9e3b6ede6ee27055b30ca63dd  main/target/release/examples/bench_workbook
+781c245159245a5d719f86b7a5e9eb864efc62c14733859b6a0d865fc79558bb  main/compat/benchmarks/rust-native/target/release/elixcee-rust-native-bench
+b8340f3ed23260f06b25f60a531ba52f35be191a07bbdf1ff7299976827a3c8a  main/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+2e57a857a5c103414371f33c2cbadc5d8c72f499dbf8380d560db9423147f38f  main/compat/benchmarks/dotnet/bin/Release/net10.0/DotnetBench.dll
+8f2bb42febc1e0fdf981e05e7924b2c671746d1656fdf4f06ec6c54f872424cc  main/compat/benchmarks/closedxml/bin/Release/net10.0/ClosedXmlBench.dll
+546b0c74eef6279964c207620f6382ff3412d21756d0fec8c3ccc1ca9fb1991e  venv/lib/python3.13/site-packages/elixcee/elixcee.cpython-313-darwin.so
+Reused (directory of the 1.11.0 run):
+bc8b0773212887b14c30acafd200d3901af975516e85defe4885e6f2ec2954be  v132/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+2111537495cae46da4c35fe4d5d5c587b729266baf839c90028c62d5fbf39d8f  v1110/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+c95ee84592f4f61940ee74099d74d54b0d1c3edf722e812c6f233dcd71674747  v1110/target/release/elixcee
+ec31a20a3dbb78f4bc10a5961129dba1d9216052a177baf278f23999b4923222  venv132/lib/python3.13/site-packages/elixcee/elixcee.cpython-313-darwin.so
+18f892d82a1f8a2364210601831b2831bd7bbc270955b8bb2dc141ac980247a1  venv/lib/python3.13/site-packages/elixcee/elixcee.cpython-313-darwin.so
+
+PYTHON PACKAGES (pinned to the versions of the 1.11.0 run)
+[venv] appscript==1.5.0 -e git+https://github.com/kent-tokyo/elixcee.git@4919491495db2a0535c6d83baa368b7070f8700d et_xmlfile==2.0.0 fastexcel==0.22.0 Jinja2==3.1.6 lxml==6.2.1 MarkupSafe==3.0.4 maturin==1.17.3 numpy==2.6.0 openpyxl==3.1.5 pandas==3.1.2 polars==2.2.0 polars-runtime-32==2.2.0 psutil==7.2.2 pyarrow==27.0.0 PyExcelerate==0.13.0 python-calamine==0.12.0 python-dateutil==4.0.0 rustpy-xlsxwriter==0.11.0 six==1.17.0 tzdata==2026.6 xlsxwriter==3.3.8 xlwings==0.37.17
+[venv-mcp, reused] annotated-types==0.9.0 anyio==4.17.0 attrs==26.2.0 cffi==2.1.1 click==8.5.1 cryptography==51.0.1 et_xmlfile==2.0.0 excel-mcp-server==2.6.6 h11==0.16.0 httpcore2==2.18.4 httpx2==2.18.4 idna==3.22 jsonschema==4.26.0 jsonschema-specifications==2025.9.1 mcp==2.4.1 mcp-types==2.4.1 olefile==0.47 openpyxl==3.1.5 opentelemetry-api==1.46.2 pillow==13.0.0 pycparser==3.13 pydantic==2.14.4 pydantic_core==2.50.5 PyJWT==2.15.1 python-multipart==0.0.37 referencing==0.37.0 rpds-py==2026.12.2 sse-starlette==5.0.1 starlette==1.11.2 truststore==0.10.5 typing-inspection==0.4.5 typing_extensions==4.16.0 uvicorn==0.58.0
+NUGET and NPM: from the lock and project files of main, unchanged since the 1.11.0 run except compat/benchmarks/rust-native/Cargo.lock.
+
+BUILD COMMANDS (build.sh)
+#!/bin/bash
+# Two independent lanes; one cargo per worktree target dir.
+B=/tmp/bench-1120; cd $B
+PY=/Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13; DOTNET=$HOME/.dotnet/dotnet
+step() { local n=$1; shift; echo "[$(date +%T)] start $n"; "$@" >$B/logs/$n.log 2>&1; local rc=$?; echo "[$(date +%T)] exit $rc $n"; return $rc; }
+lto() { (cd $1/compat/benchmarks/rust-native && CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_TARGET_DIR=target-lto cargo build --release --locked); }
+indir() { local d=$1; shift; (cd $d && "$@"); }
+lane1() {
+  step mk-venv $PY -m venv venv
+  step pip-venv venv/bin/pip install -r $B/requirements.txt
+  step maturin-develop indir $B/main env VIRTUAL_ENV=$B/venv PATH=$B/venv/bin:$PATH maturin develop --release --locked
+  step main-cli indir $B/main cargo build --release --locked --bin elixcee
+  step main-mcp indir $B/main cargo build --release --locked -p elixcee-mcp
+  step main-example indir $B/main cargo build --release --locked --example bench_workbook
+}
+lane2() {
+  step js-npm indir $B/main/compat/benchmarks/js npm ci
+  step dotnet indir $B/main/compat/benchmarks/dotnet $DOTNET build -c Release
+  step closedxml indir $B/main/compat/benchmarks/closedxml $DOTNET build -c Release
+  step main-lto lto $B/main
+  step bench-worker indir $B/main/compat/benchmarks/rust-native cargo build --release --locked
+}
+lane1 & lane2 & wait
+echo BUILDS_DONE
+
+BUILD RESULTS
+[00:26:21] exit 0 js-npm
+[00:26:21] exit 0 mk-venv
+[00:26:24] exit 0 dotnet
+[00:26:25] exit 0 closedxml
+[00:26:34] exit 0 pip-venv
+[00:28:31] exit 0 maturin-develop
+[00:29:10] exit 0 main-lto
+[00:30:01] exit 0 bench-worker
+[00:31:13] exit 0 main-cli
+[00:32:12] exit 0 main-mcp
+[00:34:12] exit 0 main-example
+BUILDS_DONE
+
+RUN COMMANDS (run.sh)
+#!/bin/bash
+# Timed suites, strictly one after another. usage: run.sh OUTDIR [suite ...]
+B=/tmp/bench-1120; O=/tmp/bench-1110; R=$1; shift; WANT=" $* "; mkdir -p $R
+DOTNET=$HOME/.dotnet/dotnet; PY=$B/venv/bin/python; SO=/Applications/LibreOffice.app/Contents/MacOS/soffice
+LOG=$R/run-log.txt; W=compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+export PATH=$B/venv/bin:$PATH
+load1() { sysctl -n vm.loadavg | awk '{print $2}'; }
+suite() { # key name command...
+  local key=$1 name=$2; shift 2
+  [[ "$WANT" == "  " || "$WANT" == *" $key "* ]] || return 0
+  local w=0
+  while (( w < 180 )) && awk "BEGIN{exit !($(load1) >= 3)}"; do sleep 5; w=$((w+5)); done
+  { echo "== $name"; echo "start $(date '+%F %T %z') | waited ${w}s | $(uptime)"
+    echo "power: $(pmset -g batt | head -1) | $(sysctl -n vm.swapusage)"
+    echo "top: $(ps -Aro pcpu= | head -3 | xargs) %CPU"
+    echo "other jobs: gensfen=$(pgrep -x gensfen | xargs) excel=$(pgrep -x "Microsoft Excel" | xargs)"
+    echo "cwd $PWD"; echo "cmd $*"; } >> $LOG
+  "$@" > $R/$name.out 2> $R/$name.err; local rc=$?
+  { echo "exit $rc | end $(date '+%F %T %z') | $(uptime)"; echo "swap: $(sysctl -n vm.swapusage)"; echo; } >> $LOG
+  echo "$(date +%T) $name exit $rc"
+}
+cd $B/main
+suite A  rust-native $PY -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --repeat 3 --dotnet $DOTNET --js --json $R/rust-native.json
+suite A2 rust-native-400k $PY -I compat/benchmarks/rust-native/run.py --rows 400000 --rounds 1 --repeat 3 --skip umya-spreadsheet --json $R/rust-native-400k.json
+suite B  python-libraries $PY -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 5 --json $R/python-libraries.json
+for v in main:$B/main 1.11.0:$O/v1110; do
+  suite C vba-verify-${v%:*} $PY -I scripts/run-vba-workflow-local.py --binary ${v#*:}/target/release/elixcee --report $R/vba-verify-${v%:*}.json
+  suite C vba-workflows-${v%:*} $PY -I scripts/benchmark-vba-workflows.py --binary ${v#*:}/target/release/elixcee --warmup 5 --repetitions 20 --output $R/vba-workflows-${v%:*}.json
+done
+suite D  tabular-parquet $PY -I scripts/measure-tabular-parquet.py --runs 20; [[ -f $R/tabular-parquet.out ]] && cp $R/tabular-parquet.out $R/tabular-parquet.json
+for i in 1 2; do
+  suite E builds-run$i $PY -I compat/benchmarks/rust-native/compare_builds.py --rounds 7 --json $R/builds-run$i.json v1.3.2=$O/v132/$W v1.11.0=$O/v1110/$W main=$B/main/$W
+done
+suite F  vba-operations $PY -I compat/benchmarks/vba_operations.py --rounds 5 --json $R/vba-operations.json v1.3.2=$O/venv132/bin/python v1.11.0=$O/venv/bin/python main=$B/venv/bin/python
+suite G  pandas $PY -I compat/benchmarks/pandas_speed.py --repeat 5 --json $R/pandas.json
+suite H  closedxml $PY compat/benchmarks/compare_closedxml.py --elixcee $B/main/target/release/examples/bench_workbook --dotnet $DOTNET --closedxml $B/main/compat/benchmarks/closedxml/bin/Release/net10.0/ClosedXmlBench.dll --rounds 3 --iterations 10 --output $R/closedxml.json
+suite J  libreoffice $PY -I compat/benchmarks/libreoffice_recalc.py --repeat 5 --soffice $SO --json $R/libreoffice.json
+suite I  mcp $O/venv-mcp/bin/python -I compat/mcp-bench/bench.py --elixcee $B/main/target/release/elixcee-mcp --other $O/venv-mcp/bin/excel-mcp-server --work $B/mcp-work --repeat 10 --json $R/mcp.json
+echo ALL_DONE
+
+NOTES
+- Every suite exited 0 and none was rerun. Suites ran strictly one after another, after all builds and the Excel VBA recording had finished.
+- No gensfen job and no Microsoft Excel was running at the start of any suite ("other jobs" in the run log). No process was paused.
+  The 1.11.0 run paused such a job, so both runs were made without it.
+- Not run: K (Microsoft Excel through xlwings), left out as in the 1.11.0 run, and the Linux suite.
+- Baselines: 1.3.2 and 1.11.0 in E and F, 1.11.0 in C. 1.10.0 was left out. Other suites measure main only.
+- E builds use fat LTO and 1 codegen unit; A uses Cargo's default release profile.
+- F compares the 1.3.2 PyPI wheel with local "maturin develop --release" builds of 1.11.0 and main. Each version loads the file it saved.
+- In F, v1.3.2 has no .xlsb writing, so "Save .xlsb" and "Load .xlsb" are recorded as failures for it.
+- C ran one binary after the other (main first), not interleaved. All cases passed the verifier for both binaries.
+- excel-mcp-server fails on the legacy .xls task in every sample and has no VBA tool.
+- The SpreadCheetah and MiniExcel writes spread widely between median and best.
+- Absolute home paths are shortened to "~" in this folder.
+
+RUN LOG (loads, power, swap, other jobs, commands)
+== rust-native
+start 2027-01-03 00:35:35 +0900 | waited 0s |  0:35  up 4 days,  8:15, 3 users, load averages: 2.23 3.60 2.93
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 2.3 2.1 2.1 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --repeat 3 --dotnet ~/.dotnet/dotnet --js --json /tmp/bench-1120/results/rust-native.json
+exit 0 | end 2027-01-03 00:38:54 +0900 |  0:38  up 4 days,  8:18, 3 users, load averages: 2.02 2.81 2.73
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== rust-native-400k
+start 2027-01-03 00:38:54 +0900 | waited 0s |  0:38  up 4 days,  8:18, 3 users, load averages: 2.02 2.81 2.73
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.7 0.4 0.4 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/rust-native/run.py --rows 400000 --rounds 1 --repeat 3 --skip umya-spreadsheet --json /tmp/bench-1120/results/rust-native-400k.json
+exit 0 | end 2027-01-03 00:39:21 +0900 |  0:39  up 4 days,  8:19, 3 users, load averages: 2.00 2.74 2.71
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== python-libraries
+start 2027-01-03 00:39:21 +0900 | waited 0s |  0:39  up 4 days,  8:19, 3 users, load averages: 2.00 2.74 2.71
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.5 0.4 0.2 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 5 --json /tmp/bench-1120/results/python-libraries.json
+exit 0 | end 2027-01-03 00:41:30 +0900 |  0:41  up 4 days,  8:21, 3 users, load averages: 1.66 2.35 2.55
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== vba-verify-main
+start 2027-01-03 00:41:30 +0900 | waited 0s |  0:41  up 4 days,  8:21, 3 users, load averages: 1.66 2.35 2.55
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.6 0.3 0.1 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I scripts/run-vba-workflow-local.py --binary /tmp/bench-1120/main/target/release/elixcee --report /tmp/bench-1120/results/vba-verify-main.json
+exit 0 | end 2027-01-03 00:41:30 +0900 |  0:41  up 4 days,  8:21, 3 users, load averages: 1.66 2.35 2.55
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== vba-workflows-main
+start 2027-01-03 00:41:30 +0900 | waited 0s |  0:41  up 4 days,  8:21, 3 users, load averages: 1.66 2.35 2.55
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.9 0.7 0.6 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I scripts/benchmark-vba-workflows.py --binary /tmp/bench-1120/main/target/release/elixcee --warmup 5 --repetitions 20 --output /tmp/bench-1120/results/vba-workflows-main.json
+exit 0 | end 2027-01-03 00:41:41 +0900 |  0:41  up 4 days,  8:21, 3 users, load averages: 1.63 2.32 2.54
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== vba-verify-1.11.0
+start 2027-01-03 00:41:41 +0900 | waited 0s |  0:41  up 4 days,  8:21, 3 users, load averages: 1.63 2.32 2.54
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 10.0 1.1 0.9 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I scripts/run-vba-workflow-local.py --binary /tmp/bench-1110/v1110/target/release/elixcee --report /tmp/bench-1120/results/vba-verify-1.11.0.json
+exit 0 | end 2027-01-03 00:41:42 +0900 |  0:41  up 4 days,  8:21, 3 users, load averages: 1.63 2.32 2.54
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== vba-workflows-1.11.0
+start 2027-01-03 00:41:42 +0900 | waited 0s |  0:41  up 4 days,  8:21, 3 users, load averages: 1.63 2.32 2.54
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 2.2 1.2 0.9 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I scripts/benchmark-vba-workflows.py --binary /tmp/bench-1110/v1110/target/release/elixcee --warmup 5 --repetitions 20 --output /tmp/bench-1120/results/vba-workflows-1.11.0.json
+exit 0 | end 2027-01-03 00:41:53 +0900 |  0:41  up 4 days,  8:21, 3 users, load averages: 1.68 2.31 2.53
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== tabular-parquet
+start 2027-01-03 00:41:53 +0900 | waited 0s |  0:41  up 4 days,  8:21, 3 users, load averages: 1.68 2.31 2.53
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 1.2 0.7 0.3 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I scripts/measure-tabular-parquet.py --runs 20
+exit 0 | end 2027-01-03 00:43:51 +0900 |  0:43  up 4 days,  8:23, 3 users, load averages: 1.93 2.24 2.48
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== builds-run1
+start 2027-01-03 00:43:51 +0900 | waited 0s |  0:43  up 4 days,  8:23, 3 users, load averages: 1.93 2.24 2.48
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 1.2 0.1 0.1 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/rust-native/compare_builds.py --rounds 7 --json /tmp/bench-1120/results/builds-run1.json v1.3.2=/tmp/bench-1110/v132/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench v1.11.0=/tmp/bench-1110/v1110/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench main=/tmp/bench-1120/main/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+exit 0 | end 2027-01-03 00:44:25 +0900 |  0:44  up 4 days,  8:24, 3 users, load averages: 2.29 2.30 2.49
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== builds-run2
+start 2027-01-03 00:44:25 +0900 | waited 0s |  0:44  up 4 days,  8:24, 3 users, load averages: 2.29 2.30 2.49
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.4 0.2 0.2 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/rust-native/compare_builds.py --rounds 7 --json /tmp/bench-1120/results/builds-run2.json v1.3.2=/tmp/bench-1110/v132/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench v1.11.0=/tmp/bench-1110/v1110/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench main=/tmp/bench-1120/main/compat/benchmarks/rust-native/target-lto/release/elixcee-rust-native-bench
+exit 0 | end 2027-01-03 00:45:00 +0900 |  0:45  up 4 days,  8:25, 3 users, load averages: 2.61 2.38 2.51
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== vba-operations
+start 2027-01-03 00:45:00 +0900 | waited 0s |  0:45  up 4 days,  8:25, 3 users, load averages: 2.56 2.37 2.50
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 1.7 1.6 1.2 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/vba_operations.py --rounds 5 --json /tmp/bench-1120/results/vba-operations.json v1.3.2=/tmp/bench-1110/venv132/bin/python v1.11.0=/tmp/bench-1110/venv/bin/python main=/tmp/bench-1120/venv/bin/python
+exit 0 | end 2027-01-03 00:45:45 +0900 |  0:45  up 4 days,  8:25, 3 users, load averages: 2.22 2.31 2.47
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== pandas
+start 2027-01-03 00:45:45 +0900 | waited 0s |  0:45  up 4 days,  8:25, 3 users, load averages: 2.22 2.31 2.47
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.2 0.2 0.1 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/pandas_speed.py --repeat 5 --json /tmp/bench-1120/results/pandas.json
+exit 0 | end 2027-01-03 00:46:57 +0900 |  0:46  up 4 days,  8:26, 3 users, load averages: 1.75 2.14 2.40
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== closedxml
+start 2027-01-03 00:46:57 +0900 | waited 0s |  0:46  up 4 days,  8:26, 3 users, load averages: 1.75 2.14 2.40
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 0.5 0.5 0.4 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python compat/benchmarks/compare_closedxml.py --elixcee /tmp/bench-1120/main/target/release/examples/bench_workbook --dotnet ~/.dotnet/dotnet --closedxml /tmp/bench-1120/main/compat/benchmarks/closedxml/bin/Release/net10.0/ClosedXmlBench.dll --rounds 3 --iterations 10 --output /tmp/bench-1120/results/closedxml.json
+exit 0 | end 2027-01-03 00:48:08 +0900 |  0:48  up 4 days,  8:28, 3 users, load averages: 1.89 2.11 2.36
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== libreoffice
+start 2027-01-03 00:48:08 +0900 | waited 0s |  0:48  up 4 days,  8:28, 3 users, load averages: 1.89 2.11 2.36
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 1.7 1.6 1.5 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1120/venv/bin/python -I compat/benchmarks/libreoffice_recalc.py --repeat 5 --soffice /Applications/LibreOffice.app/Contents/MacOS/soffice --json /tmp/bench-1120/results/libreoffice.json
+exit 0 | end 2027-01-03 00:48:15 +0900 |  0:48  up 4 days,  8:28, 3 users, load averages: 2.06 2.14 2.37
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+
+== mcp
+start 2027-01-03 00:48:15 +0900 | waited 0s |  0:48  up 4 days,  8:28, 3 users, load averages: 2.06 2.14 2.37
+power: Now drawing from 'AC Power' | total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
+top: 13.0 3.4 2.7 %CPU
+other jobs: gensfen= excel=
+cwd /tmp/bench-1120/main
+cmd /tmp/bench-1110/venv-mcp/bin/python -I compat/mcp-bench/bench.py --elixcee /tmp/bench-1120/main/target/release/elixcee-mcp --other /tmp/bench-1110/venv-mcp/bin/excel-mcp-server --work /tmp/bench-1120/mcp-work --repeat 10 --json /tmp/bench-1120/results/mcp.json
+exit 0 | end 2027-01-03 00:59:21 +0900 |  0:59  up 4 days,  8:39, 3 users, load averages: 2.00 1.97 2.12
+swap: total = 1024.00M  used = 598.94M  free = 425.06M  (encrypted)
