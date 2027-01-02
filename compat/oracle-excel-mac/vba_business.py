@@ -61,6 +61,8 @@ DEFAULT_ONLY |= {
     "date_eom": "a cell keeps assigned text as text",
     "type_typename": "a small integer literal is a Long",
     "type_vartype": "a small integer literal is a Long",
+    "type_typename3": "CInt and CSng report Long and Double",
+    "decl_08_date": "a variable declared As Date reports its number type",
     "decl_00_integer": "a cell keeps assigned text as text",
     "decl_01_long": "a cell keeps assigned text as text",
     "decl_02_byte": "a cell keeps assigned text as text",
