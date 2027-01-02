@@ -338,6 +338,13 @@ impl Vm {
                 other => other,
             });
         }
+        // VBA's own financial functions take the worksheet ones' arguments.
+        if matches!(
+            name,
+            "pmt" | "ipmt" | "ppmt" | "fv" | "pv" | "nper" | "sln" | "ddb" | "syd"
+        ) {
+            return Some(self.eval_vba_financial(name, vals));
+        }
         if name != "range" {
             return None;
         }
@@ -351,6 +358,24 @@ impl Vm {
             sheet: self.0.active_sheet.clone(),
             areas,
         }))
+    }
+
+    fn eval_vba_financial(&mut self, name: &str, vals: &[Variant]) -> Result<Variant, String> {
+        let mut args = Vec::with_capacity(vals.len());
+        for value in vals {
+            let number = coerce_vba_numeric(value, self.0.vba.formula_locale)?;
+            if !number.is_finite() {
+                return Err("Invalid procedure call or argument".into());
+            }
+            args.push(number.to_string());
+        }
+        let text = format!("={}({})", name.to_uppercase(), args.join(","));
+        let sheet = self.0.active_sheet.clone();
+        match self.eval_formula_text_on(&sheet, &text)? {
+            Variant::Error(_) => Err("Invalid procedure call or argument".into()),
+            Variant::Integer(n) => Ok(Variant::Float(n as f64)),
+            other => Ok(other),
+        }
     }
 
     /// `.member` inside `With` on a range, a format group or a worksheet.

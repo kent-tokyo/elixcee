@@ -79,7 +79,8 @@ Where VBA defaults differ from Excel, `vm.set_excel_compat(True)` (CLI:
 `--excel-compat`) follows Excel: a cell reads assigned text as typed input
 (`"10"` becomes a number), string comparison is Binary, `TypeName(1)` is
 `Integer`, and writing to a missing sheet is error 9. It is off by default in
-1.x and planned as the default in 2.0.
+1.x and planned as the default in 2.0
+([guide](docs/excel-compat.md)).
 
 Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the

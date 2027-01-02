@@ -244,10 +244,33 @@ pub fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f
     if let Ok(value) = trimmed.parse::<f64>() {
         return value.is_finite().then_some(value);
     }
+    if let Some(value) = parse_radix_literal(trimmed) {
+        return Some(value);
+    }
     let value = normalize_vba_numeric(trimmed, locale)?
         .parse::<f64>()
         .ok()?;
     value.is_finite().then_some(value)
+}
+
+/// `"&H10"` and `"&O17"` as VBA converts them: up to 16 bits is an Integer
+/// and up to 32 bits a Long, so `"&HFFFF"` is -1.
+fn parse_radix_literal(text: &str) -> Option<f64> {
+    let rest = text.strip_prefix('&')?;
+    let radix = match rest.chars().next()? {
+        'h' | 'H' => 16,
+        'o' | 'O' => 8,
+        _ => return None,
+    };
+    let digits = &rest[1..];
+    if !digits.starts_with(|c: char| c.is_digit(radix)) {
+        return None;
+    }
+    let bits = u32::from_str_radix(digits, radix).ok()?;
+    Some(match u16::try_from(bits) {
+        Ok(short) => f64::from(short as i16),
+        Err(_) => f64::from(bits as i32),
+    })
 }
 
 fn normalize_vba_numeric(trimmed: &str, locale: formula::FormulaLocale) -> Option<String> {
