@@ -394,6 +394,15 @@ fn run_verification(
         }
         if let (Some(expected), Some(mut vm)) = (&options.expected, after) {
             let output = compare_output(&mut vm, expected)?;
+            let layout = compare_layout(&mut vm, &mut load(expected, options)?);
+            if !layout.is_empty() {
+                found.push(item(
+                    Level::Review,
+                    "output_layout",
+                    "formats, merges or hidden rows and columns differ from Excel's copy",
+                    layout,
+                ));
+            }
             if output.differ > 0 {
                 found.push(item(
                     Level::Change,
@@ -734,6 +743,24 @@ fn compare_output(vm: &mut Vm, expected: &str) -> Result<OutputComparison, Strin
         }
     }
     Ok(out)
+}
+
+/// Where the number formats, merges and hidden rows and columns after the
+/// macros differ from Excel's copy.
+fn compare_layout(ours: &mut Vm, theirs: &mut Vm) -> Vec<String> {
+    let report = crate::analysis::diff(theirs, ours);
+    report
+        .changes
+        .iter()
+        .filter(|c| match c.kind {
+            // A date written by a macro gets its format when it is saved.
+            "number_format" => c.after.is_some(),
+            "merge" | "row_hidden" | "column_hidden" => true,
+            _ => false,
+        })
+        .map(|c| format!("{} {}!{}", c.kind, c.sheet, c.at))
+        .take(KEPT_MISMATCHES)
+        .collect()
 }
 
 fn saved_value(cell: &reader::SheetCell) -> Variant {

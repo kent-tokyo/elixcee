@@ -813,9 +813,11 @@ fn run_diff_command(args: &[String]) -> ! {
     let [before, after] = paths[..] else {
         die("diff takes two files")
     };
-    let mut before = open_for_analysis(before, json);
-    let mut after = open_for_analysis(after, json);
-    let report = elixcee::analysis::diff(&mut before, &mut after);
+    let (old_path, new_path) = (before, after);
+    let mut before = open_for_analysis(old_path, json);
+    let mut after = open_for_analysis(new_path, json);
+    let mut report = elixcee::analysis::diff(&mut before, &mut after);
+    elixcee::analysis::diff_packages(&mut report, old_path, new_path);
     if json {
         println!("{}", report.to_json());
     } else {
