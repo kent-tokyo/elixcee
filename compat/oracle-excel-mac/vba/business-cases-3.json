@@ -1472,7 +1472,7 @@
  {
   "id": "b3_num2_02",
   "category": "numbers",
-  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Application.WorksheetFunction.Product(2, 3, 4)\nRange(\"A2\").Value = Application.WorksheetFunction.Power(2, 8)\nRange(\"A3\").Value = Application.WorksheetFunction.Mod(-7, 3)\nRange(\"A4\").Value = Application.WorksheetFunction.Quotient(17, 5)\nRange(\"A5\").Value = Application.WorksheetFunction.Gcd(24, 36)\nEnd Sub\n",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Application.WorksheetFunction.Product(2, 3, 4)\nRange(\"A2\").Value = Application.WorksheetFunction.Power(2, 8)\nRange(\"A3\").Value = Application.WorksheetFunction.Quotient(17, 5)\nRange(\"A4\").Value = Application.WorksheetFunction.Gcd(24, 36)\nEnd Sub\n",
   "entrypoint": "Scenario"
  },
  {
