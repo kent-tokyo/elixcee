@@ -1930,6 +1930,15 @@ pub(super) fn save_xlsx_impl(
                 source_xml
                     .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
                     .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|block| {
+                        shift_conditional_formatting(
+                            &block,
+                            &plan.sheet_key,
+                            &vm.xl.defined_name_structural_edits,
+                        )
+                    })
+                    .collect()
             };
         if let Some(rules) = vm.xl.new_conditional_formats.get(&plan.sheet_key) {
             let mut priority = conditional_formatting

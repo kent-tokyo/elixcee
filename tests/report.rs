@@ -286,6 +286,13 @@ fn verify_runs_the_named_macros() {
     options.expected = Some(after.to_str().unwrap().to_string());
     let checked = assess(file, Some(&options)).unwrap();
     assert_eq!(checked.verdict(), "verified", "{}", checked.to_plain_text());
+    // The same values with a merge the macro did not make are not verified.
+    let merge = r#"<mergeCells count="1"><mergeCell ref="C1:D1"/></mergeCells>"#;
+    edit_sheet(&after, "</sheetData>", &format!("</sheetData>{merge}"));
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "review", "{}", checked.to_plain_text());
+    assert_eq!(checked.report.items[0].code, "output_layout");
+    edit_sheet(&after, merge, "");
     edit_sheet(&after, "<v>1</v>", "<v>2</v>");
     let checked = assess(file, Some(&options)).unwrap();
     assert_eq!(checked.verdict(), "needs_changes");

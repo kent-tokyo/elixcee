@@ -58,6 +58,7 @@ pub fn fix_hint(code: &str) -> &'static str {
         "output_mismatch" => {
             "Compare the cells with Excel's copy and fix or report the macro that differs."
         }
+        "output_layout" => "Compare the formatting with Excel's copy before relying on it.",
         "recalc_failed" => "Fix the formula named in the error.",
         "macro_failed" => "Fix the reported error before moving this macro.",
         "macro_skipped" => "Check that the skipped statements do not change results.",

@@ -48,14 +48,21 @@ elixcee diff <before> <after> [--json]
 ```
 
 Exit status is 0 when nothing differs, 1 when something does and 2 if a file
-cannot be read. Python: `before.diff(after)`. Cells are matched by sheet name
-and address, so an inserted row shows as changes to every row below it; use
-`analyze_structural_edit` to preview such an edit instead.
+cannot be read. Python: `before.diff(after)`. Sheets are matched by name and
+cells by address, after allowing for inserted or deleted rows and columns:
+each block is one difference, and the cells below or beside it are compared
+with the ones they moved to.
 
 Each change has a `kind`: `value`, `formula`, `type`, `number_format`, `style`,
 `sheet_added`, `sheet_removed`, `sheet_renamed`, `sheet_moved`, `name`, `merge`,
-`table`, `row_hidden`, `column_hidden`, `row_height` or `column_width`.
-Conditional formats, data validation, charts and images are not compared.
+`table`, `row_hidden`, `column_hidden`, `row_height`, `column_width`,
+`row_inserted`, `row_deleted`, `column_inserted` or `column_deleted`.
+
+The CLI also compares, between two `.xlsx`/`.xlsm` files,
+`conditional_format`, `data_validation`, `chart` and `image` on each sheet, and
+reports parts of the first package that the second no longer has
+(`part_removed`). `before.diff(after)` compares only what is loaded, so it does
+not report these five.
 
 ## Formula suggestions
 

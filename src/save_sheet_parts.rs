@@ -1232,3 +1232,78 @@ pub(super) fn rebuild_autofilter_container(
 }
 
 // ── ODS write ────────────────────────────────────────────────────────────────
+
+/// A `<conditionalFormatting>` block from the source file, moved by the rows
+/// and columns inserted or deleted since it was loaded: its ranges when the
+/// sheet itself was edited, and the references in its formulas. `None` when
+/// everything it applied to was deleted.
+pub(super) fn shift_conditional_formatting(
+    block: &str,
+    sheet_key: &str,
+    edits: &[(String, formula::RefAxis, formula::StructuralEdit)],
+) -> Option<String> {
+    let mut out = block.to_string();
+    for (edited, axis, edit) in edits {
+        if edited == sheet_key
+            && let Some(start) = out.find(" sqref=\"").map(|i| i + 8)
+            && let Some(len) = out[start..].find('"')
+        {
+            let areas: Vec<String> = out[start..start + len]
+                .split_whitespace()
+                .filter_map(|area| shift_area(area, *axis, *edit))
+                .collect();
+            if areas.is_empty() {
+                return None;
+            }
+            out.replace_range(start..start + len, &areas.join(" "));
+        }
+        let mut from = 0;
+        while let Some(start) = out[from..].find("<formula>").map(|i| from + i + 9) {
+            let Some(len) = out[start..].find("</formula>") else {
+                break;
+            };
+            let text = out[start..start + len]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&");
+            from = start + len;
+            if let Ok(Some(moved)) =
+                formula::shift_references(&text, sheet_key, edited, *axis, *edit)
+            {
+                let moved = xml_escape(&moved);
+                from = start + moved.len();
+                out.replace_range(start..start + len, &moved);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// One area of a `sqref` after `edit`; unreadable text is kept as it is.
+fn shift_area(area: &str, axis: formula::RefAxis, edit: formula::StructuralEdit) -> Option<String> {
+    let plain = area.replace('$', "");
+    let (first, last) = plain.split_once(':').unwrap_or((&plain, &plain));
+    let (Some((r1, c1)), Some((r2, c2))) = (
+        crate::types::parse_cell_addr(first),
+        crate::types::parse_cell_addr(last),
+    ) else {
+        return Some(area.to_string());
+    };
+    let (low, high) = match axis {
+        formula::RefAxis::Row => (r1, r2),
+        formula::RefAxis::Col => (c1, c2),
+    };
+    let low = formula::shift_bound_low(low, edit);
+    let high = formula::shift_bound_high(high, edit);
+    if i64::from(low) > high {
+        return None;
+    }
+    let high = high as u32;
+    let rect = match axis {
+        formula::RefAxis::Row => ((low, c1), (high, c2)),
+        formula::RefAxis::Col => ((r1, low), (r2, high)),
+    };
+    Some(format_sqref(&[rect]))
+}

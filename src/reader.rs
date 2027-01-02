@@ -26,6 +26,7 @@ mod gnumeric;
 mod json_markdown;
 mod mhtml;
 mod ptg;
+pub(crate) mod review;
 mod xls;
 mod xlsb;
 #[cfg(not(target_family = "wasm"))]

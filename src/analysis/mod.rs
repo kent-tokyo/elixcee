@@ -8,6 +8,7 @@
 //! Kale (arXiv:2608.26345); this is an independent implementation that
 //! reports risks and never restricts what a formula may say.
 
+mod align;
 mod audit;
 mod diff;
 mod impact;
@@ -17,12 +18,13 @@ mod suggest;
 mod trace;
 
 pub use audit::{AuditReport, audit};
-pub use diff::{Change, DiffReport, diff};
+pub use diff::{Change, DiffReport, diff, diff_packages};
 pub use impact::{
     AffectedFormula, ImpactReport, RenamedReference, StructuralChange, analyze_sort,
     analyze_structural_edit,
 };
 pub use inspect::{Block, Column, SheetOutline, inspect};
+pub(crate) use normalize::formula_shape;
 pub use normalize::relative_formula;
 pub use suggest::{Suggestion, formula_context, suggest};
 pub use trace::{Link, Trace, trace};

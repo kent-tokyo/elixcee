@@ -3,6 +3,34 @@
 
 use crate::formula::{RefOccurrence, parse_with_refs};
 
+/// `formula` with every reference blanked out: what stays the same when rows
+/// or columns are inserted around the cell or what it refers to.
+pub(crate) fn formula_shape(formula: &str) -> Option<String> {
+    let input = formula.trim().trim_start_matches('=');
+    let (_, refs) = parse_with_refs(input).ok()?;
+    let mut spans: Vec<(usize, usize)> = refs
+        .iter()
+        .flat_map(|r| match r {
+            RefOccurrence::Cell { span, .. } => [Some(*span), None],
+            RefOccurrence::Range {
+                c1_span, c2_span, ..
+            } => [Some(*c1_span), Some(*c2_span)],
+        })
+        .flatten()
+        .collect();
+    spans.sort_unstable();
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end) in spans {
+        out.extend(&chars[at..start]);
+        out.push('@');
+        at = end;
+    }
+    out.extend(&chars[at..]);
+    Some(out)
+}
+
 /// `formula` as seen from `(row, col)`, with references in R1C1 style and
 /// letter case and insignificant spaces removed. `None` if it cannot be
 /// parsed, so that an unsupported formula is never reported as odd.

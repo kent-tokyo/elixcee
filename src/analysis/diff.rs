@@ -1,10 +1,11 @@
 //! What differs between two workbooks: values, formulas, types, formats and
 //! structure, each reported separately.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::address;
+use super::{address, align};
 use crate::diagnostics::{json_string, variant_to_json};
+use crate::reader::review;
 use crate::types::{CellContent, Variant};
 use crate::vm::Vm;
 
@@ -15,7 +16,10 @@ const MAX_LISTED: usize = 1000;
 pub struct Change {
     /// `value`, `formula`, `type`, `number_format`, `style`, `sheet_added`,
     /// `sheet_removed`, `sheet_renamed`, `sheet_moved`, `name`, `merge`,
-    /// `table`, `row_hidden`, `column_hidden`, `row_height` or `column_width`.
+    /// `table`, `row_hidden`, `column_hidden`, `row_height`, `column_width`,
+    /// `row_inserted`, `row_deleted`, `column_inserted`, `column_deleted`,
+    /// `conditional_format`, `data_validation`, `chart`, `image` or
+    /// `part_removed`.
     pub kind: &'static str,
     /// Empty for workbook-level differences.
     pub sheet: String,
@@ -121,9 +125,228 @@ fn formula_of(cell: Option<&CellContent>) -> Option<&str> {
         .map(|f| f.trim_start_matches('='))
 }
 
-/// Compare `before` with `after`. Cells are matched by sheet name and
-/// address, so an inserted row shows as changes to every row below it. A
-/// date is compared as the number a file stores.
+/// Inserts into or deletes from `before` the rows and columns that `after`
+/// gained or lost, reporting each block, so that the cells below or beside them
+/// are compared with the ones they moved to. Returns the inserted rows and
+/// columns, whose cells are already listed with their block.
+fn align_sheet(
+    report: &mut DiffReport,
+    before: &mut Vm,
+    after: &Vm,
+    key: &str,
+    title: &str,
+) -> (HashSet<u32>, HashSet<u32>) {
+    let mut rows = HashSet::new();
+    let mut cols = HashSet::new();
+    for columns in [false, true] {
+        for block in align::blocks(before, after, key, columns, &rows) {
+            let (first, count) = (block.at, block.count);
+            let line = |n: u32| {
+                if columns {
+                    address(1, n).trim_end_matches('1').to_string()
+                } else {
+                    n.to_string()
+                }
+            };
+            let at = if count == 1 {
+                line(first)
+            } else {
+                format!("{}:{}", line(first), line(first + count - 1))
+            };
+            let contents = |vm: &Vm| lines_json(vm, key, columns, first..first + count);
+            let (kind, old, new, done) = match (columns, block.inserted) {
+                (false, true) => (
+                    "row_inserted",
+                    None,
+                    Some(contents(after)),
+                    before.insert_rows_on_sheet(key, first, count),
+                ),
+                (false, false) => (
+                    "row_deleted",
+                    Some(contents(before)),
+                    None,
+                    before.delete_rows_on_sheet(key, first, count),
+                ),
+                (true, true) => (
+                    "column_inserted",
+                    None,
+                    Some(contents(after)),
+                    before.insert_cols_on_sheet(key, first, count),
+                ),
+                (true, false) => (
+                    "column_deleted",
+                    Some(contents(before)),
+                    None,
+                    before.delete_cols_on_sheet(key, first, count),
+                ),
+            };
+            // A protected sheet refuses the edit: compare it as it is.
+            if done.is_err() {
+                break;
+            }
+            if block.inserted {
+                let lines = if columns { &mut cols } else { &mut rows };
+                lines.extend(first..first + count);
+            }
+            report.push(kind, title, at, old, new);
+        }
+    }
+    (rows, cols)
+}
+
+/// The non-empty cells of the given rows or columns, as a JSON object.
+fn lines_json(vm: &Vm, key: &str, columns: bool, lines: std::ops::Range<u32>) -> String {
+    let mut cells: Vec<String> = Vec::new();
+    for (&(row, col), cell) in vm.get_sheet_cells(key).into_iter().flatten() {
+        if !lines.contains(if columns { &col } else { &row }) {
+            continue;
+        }
+        let value = match formula_of(Some(cell)) {
+            Some(f) => json_string(&format!("={f}")),
+            None => match stored(Some(cell)) {
+                Variant::Empty => continue,
+                value => variant_to_json(&value),
+            },
+        };
+        cells.push(format!("{}:{value}", json_string(&address(row, col))));
+    }
+    format!("{{{}}}", cells.join(","))
+}
+
+/// Compares what [`diff`] cannot see in a loaded workbook: conditional formats,
+/// data validation, charts and images on each sheet, and package parts that
+/// `after` no longer has. Both paths must be `.xlsx` or `.xlsm` files;
+/// otherwise nothing is added.
+pub fn diff_packages(report: &mut DiffReport, before: &str, after: &str) {
+    let (Some(old), Some(new)) = (review::features(before), review::features(after)) else {
+        return;
+    };
+    for (key, a) in &old.sheets {
+        let Some(b) = new.sheets.get(key) else {
+            continue;
+        };
+        let new_name = b.name.clone();
+        // The rows and columns `diff` found inserted or deleted also move the
+        // ranges and the formulas of the rules on them.
+        let moves = moves(report, key);
+        let moved = |rules: &BTreeMap<String, String>, shift: bool| -> BTreeMap<String, String> {
+            rules
+                .iter()
+                .map(|(range, rule)| {
+                    if moves.is_empty() {
+                        return (range.clone(), rule.clone());
+                    }
+                    let range = if shift {
+                        shift_ranges(range, &moves)
+                    } else {
+                        range.clone()
+                    };
+                    (range, review::without_references(rule))
+                })
+                .collect()
+        };
+        let (a_conditional, b_conditional) =
+            (moved(&a.conditional, true), moved(&b.conditional, false));
+        let (a_validation, b_validation) =
+            (moved(&a.validation, true), moved(&b.validation, false));
+        for (kind, a, b) in [
+            ("conditional_format", &a_conditional, &b_conditional),
+            ("data_validation", &a_validation, &b_validation),
+        ] {
+            for range in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                let (a, b) = (a.get(range), b.get(range));
+                if a != b {
+                    let json = |v: Option<&String>| v.map(|v| json_string(v));
+                    report.push(kind, &new_name, range.clone(), json(a), json(b));
+                }
+            }
+        }
+        for (kind, a, b) in [
+            ("chart", &a.charts, &b.charts),
+            ("image", &a.images, &b.images),
+        ] {
+            if a != b {
+                let count = |v: &[u64]| Some(v.len().to_string());
+                report.push(kind, &new_name, String::new(), count(a), count(b));
+            }
+        }
+    }
+    // A saver rebuilds these two from the cells.
+    let rebuilt = ["xl/calcChain.xml", "xl/sharedStrings.xml"];
+    for part in old.parts.difference(&new.parts) {
+        if !rebuilt.contains(&part.as_str()) {
+            report.push("part_removed", "", part.clone(), Some("true".into()), None);
+        }
+    }
+}
+
+/// The inserted and deleted blocks of a sheet, as `(columns, inserted, first,
+/// count)` in the order they were applied.
+fn moves(report: &DiffReport, key: &str) -> Vec<(bool, bool, u32, u32)> {
+    report
+        .changes
+        .iter()
+        .filter(|c| c.sheet.to_lowercase() == key)
+        .filter_map(|c| {
+            let (columns, inserted) = match c.kind {
+                "row_inserted" => (false, true),
+                "row_deleted" => (false, false),
+                "column_inserted" => (true, true),
+                "column_deleted" => (true, false),
+                _ => return None,
+            };
+            let number = |text: &str| {
+                if columns {
+                    crate::types::parse_cell_addr(&format!("{text}1")).map(|(_, col)| col)
+                } else {
+                    text.parse().ok()
+                }
+            };
+            let (first, last) = c.at.split_once(':').unwrap_or((&c.at, &c.at));
+            let (first, last) = (number(first)?, number(last)?);
+            Some((columns, inserted, first, last - first + 1))
+        })
+        .collect()
+}
+
+/// A space-separated range list such as `sqref`, after `moves`.
+fn shift_ranges(ranges: &str, moves: &[(bool, bool, u32, u32)]) -> String {
+    let shift = |corner: &str, end: bool| -> Option<String> {
+        let (mut row, mut col) = crate::types::parse_cell_addr(&corner.replace('$', ""))?;
+        for &(columns, inserted, first, count) in moves {
+            let line = if columns { &mut col } else { &mut row };
+            if *line >= first {
+                *line = if inserted {
+                    *line + count
+                } else if *line >= first + count {
+                    *line - count
+                } else {
+                    // The corner was deleted: clamp to what survives.
+                    first.saturating_sub(u32::from(end)).max(1)
+                };
+            }
+        }
+        Some(address(row, col))
+    };
+    ranges
+        .split_whitespace()
+        .map(|range| {
+            let moved = match range.split_once(':') {
+                Some((a, b)) => shift(a, false)
+                    .zip(shift(b, true))
+                    .map(|(a, b)| format!("{a}:{b}")),
+                None => shift(range, false),
+            };
+            moved.unwrap_or_else(|| range.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Compare `before` with `after`. Sheets are matched by name and cells by
+/// address, after allowing for rows and columns inserted or deleted, which are
+/// reported once as a block. Addresses are those of `after`. A date is
+/// compared as the number a file stores.
 ///
 /// Both are `&mut` only to read their stylesheets on first use.
 pub fn diff(before: &mut Vm, after: &mut Vm) -> DiffReport {
@@ -193,9 +416,12 @@ pub fn diff(before: &mut Vm, after: &mut Vm) -> DiffReport {
             Some(list(&new_order)),
         );
     }
+    // The block alignment edits a copy of `before`.
+    let mut aligned = before.fork();
     for (key, title) in &new {
         if has(&old, key) {
-            diff_sheet(&mut report, before, after, key, title);
+            let inserted = align_sheet(&mut report, &mut aligned, after, key, title);
+            diff_sheet(&mut report, &mut aligned, after, key, title, &inserted);
         }
     }
     let names = |vm: &Vm| -> BTreeMap<String, String> {
@@ -232,7 +458,14 @@ fn same_cells(a: &Vm, a_key: &str, b: &Vm, b_key: &str) -> bool {
         })
 }
 
-fn diff_sheet(report: &mut DiffReport, before: &mut Vm, after: &mut Vm, key: &str, title: &str) {
+fn diff_sheet(
+    report: &mut DiffReport,
+    before: &mut Vm,
+    after: &mut Vm,
+    key: &str,
+    title: &str,
+    inserted: &(HashSet<u32>, HashSet<u32>),
+) {
     let mut positions: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut styled: BTreeSet<(u32, u32)> = BTreeSet::new();
     for vm in [&*before, &*after] {
@@ -241,6 +474,9 @@ fn diff_sheet(report: &mut DiffReport, before: &mut Vm, after: &mut Vm, key: &st
         }
         styled.extend(vm.styled_cells(key));
     }
+    let new_line = |(row, col): (u32, u32)| inserted.0.contains(&row) || inserted.1.contains(&col);
+    positions.retain(|&pos| !new_line(pos));
+    styled.retain(|&pos| !new_line(pos));
     for &pos in &positions {
         let at = || address(pos.0, pos.1);
         let old = before.get_sheet_cells(key).and_then(|c| c.get(&pos));
@@ -406,6 +642,41 @@ mod tests {
         assert_eq!(kinds(&diff(&mut before, &mut after)), [("formula", "B1")]);
         let mut same = before.fork();
         assert!(diff(&mut before, &mut same).is_empty());
+    }
+
+    #[test]
+    fn an_inserted_row_is_one_difference() {
+        let mut before = vm(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("A4", "=SUM(A1:A3)")]);
+        before.recalculate_all().unwrap();
+        let mut after = before.fork();
+        after.insert_rows_on_sheet("sheet1", 2, 1).unwrap();
+        after.set_cell_value(2, 1, Variant::Integer(9)).unwrap();
+        let report = diff(&mut before, &mut after);
+        assert_eq!(kinds(&report), [("row_inserted", "2")]);
+        assert!(report.to_json().contains("{\"A2\":9}"));
+
+        let report = diff(&mut after, &mut before);
+        assert_eq!(kinds(&report), [("row_deleted", "2")]);
+    }
+
+    #[test]
+    fn an_inserted_column_is_one_difference() {
+        let mut before = vm(&[("A1", "1"), ("B1", "2"), ("A2", "3"), ("B2", "=A2*2")]);
+        before.recalculate_all().unwrap();
+        let mut after = before.fork();
+        after.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
+        let report = diff(&mut before, &mut after);
+        assert_eq!(kinds(&report), [("column_inserted", "B")]);
+    }
+
+    #[test]
+    fn edited_values_are_not_taken_for_moved_rows() {
+        let mut before = vm(&[("A1", "1"), ("A2", "2"), ("A3", "3")]);
+        let mut after = vm(&[("A1", "4"), ("A2", "5"), ("A3", "3"), ("A4", "6")]);
+        assert_eq!(
+            kinds(&diff(&mut before, &mut after)),
+            [("value", "A1"), ("value", "A2"), ("value", "A4")]
+        );
     }
 
     #[test]
