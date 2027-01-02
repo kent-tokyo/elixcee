@@ -817,9 +817,13 @@ fn run_diff_command(args: &[String]) -> ! {
     let mut before = open_for_analysis(old_path, json);
     let mut after = open_for_analysis(new_path, json);
     let mut report = elixcee::analysis::diff(&mut before, &mut after);
-    elixcee::analysis::diff_packages(&mut report, old_path, new_path);
+    let checked = elixcee::analysis::diff_packages(&mut report, old_path, new_path);
     if json {
-        println!("{}", report.to_json());
+        // `package_checked` is false when the files are not `.xlsx`/`.xlsm`, so
+        // rules, charts and lost parts were not compared.
+        let mut out = report.to_json();
+        out.pop();
+        println!("{out},\"package_checked\":{checked}}}");
     } else {
         for c in &report.changes {
             let place = match (c.sheet.as_str(), c.at.as_str()) {

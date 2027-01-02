@@ -216,10 +216,10 @@ fn lines_json(vm: &Vm, key: &str, columns: bool, lines: std::ops::Range<u32>) ->
 /// Compares what [`diff`] cannot see in a loaded workbook: conditional formats,
 /// data validation, charts and images on each sheet, and package parts that
 /// `after` no longer has. Both paths must be `.xlsx` or `.xlsm` files;
-/// otherwise nothing is added.
-pub fn diff_packages(report: &mut DiffReport, before: &str, after: &str) {
+/// otherwise nothing is added and `false` is returned.
+pub fn diff_packages(report: &mut DiffReport, before: &str, after: &str) -> bool {
     let (Some(old), Some(new)) = (review::features(before), review::features(after)) else {
-        return;
+        return false;
     };
     for (key, a) in &old.sheets {
         let Some(b) = new.sheets.get(key) else {
@@ -278,6 +278,7 @@ pub fn diff_packages(report: &mut DiffReport, before: &str, after: &str) {
             report.push("part_removed", "", part.clone(), Some("true".into()), None);
         }
     }
+    true
 }
 
 /// The inserted and deleted blocks of a sheet, as `(columns, inserted, first,
@@ -657,6 +658,28 @@ mod tests {
 
         let report = diff(&mut after, &mut before);
         assert_eq!(kinds(&report), [("row_deleted", "2")]);
+    }
+
+    #[test]
+    fn a_row_and_a_column_inserted_together_are_two_differences() {
+        let mut before = vm(&[
+            ("A1", "1"),
+            ("B1", "2"),
+            ("A2", "3"),
+            ("B2", "4"),
+            ("A3", "5"),
+            ("B3", "6"),
+        ]);
+        let mut after = before.fork();
+        after.insert_rows_on_sheet("sheet1", 2, 1).unwrap();
+        after.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
+        after.set_cell_value(2, 1, Variant::Integer(9)).unwrap();
+        after.set_cell_value(1, 2, Variant::Integer(8)).unwrap();
+        let report = diff(&mut before, &mut after);
+        assert_eq!(
+            kinds(&report),
+            [("row_inserted", "2"), ("column_inserted", "B")]
+        );
     }
 
     #[test]

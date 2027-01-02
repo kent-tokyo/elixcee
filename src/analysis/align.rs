@@ -26,11 +26,17 @@ pub(super) struct Block {
 
 /// What each non-empty line holds. Formulas count without their references,
 /// which move with the insertion being looked for.
-fn signatures(vm: &Vm, key: &str, columns: bool, skip: &HashSet<u32>) -> Vec<u64> {
+fn signatures(
+    vm: &Vm,
+    key: &str,
+    columns: bool,
+    skip: &HashSet<u32>,
+    ignored: &HashSet<u32>,
+) -> Vec<u64> {
     let mut lines: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
     for (&(row, col), cell) in vm.get_sheet_cells(key).into_iter().flatten() {
         let (line, other) = if columns { (col, row) } else { (row, col) };
-        if columns && skip.contains(&row) {
+        if (columns && skip.contains(&row)) || ignored.contains(&other) {
             continue;
         }
         let text = match &cell.formula {
@@ -52,13 +58,56 @@ fn signatures(vm: &Vm, key: &str, columns: bool, skip: &HashSet<u32>) -> Vec<u64
     (1..=last)
         .map(|line| match lines.get(&line) {
             Some(cells) => {
+                // Only the order of the values counts, so that a column (or
+                // row) inserted at the same time does not hide this one.
                 let mut hasher = DefaultHasher::new();
-                cells.hash(&mut hasher);
+                for text in cells.values() {
+                    text.hash(&mut hasher);
+                }
                 hasher.finish().max(1)
             }
             None => 0,
         })
         .collect()
+}
+
+/// The most columns [`unmatched_columns`] compares pairwise.
+const MAX_COMPARED_COLUMNS: usize = 256;
+
+/// The columns of `before` with no counterpart in `after`, and those of
+/// `after` with none in `before`: less than half of their values are found in
+/// any one column of the other side.
+fn unmatched_columns(before: &Vm, after: &Vm, key: &str) -> (HashSet<u32>, HashSet<u32>) {
+    let values = |vm: &Vm| -> BTreeMap<u32, HashSet<String>> {
+        let mut columns: BTreeMap<u32, HashSet<String>> = BTreeMap::new();
+        for (&(_, col), cell) in vm.get_sheet_cells(key).into_iter().flatten() {
+            let text = match &cell.formula {
+                Some(f) => formula_shape(f).unwrap_or_else(|| f.clone()),
+                None => match &cell.value {
+                    Variant::Empty => continue,
+                    Variant::Date(serial) => serial.to_string(),
+                    value => variant_to_json(value),
+                },
+            };
+            columns.entry(col).or_default().insert(text);
+        }
+        columns
+    };
+    let (old, new) = (values(before), values(after));
+    // Only an insertion or deletion of columns needs this.
+    if old.len() == new.len() || old.len().max(new.len()) > MAX_COMPARED_COLUMNS {
+        return Default::default();
+    }
+    let unmatched = |a: &BTreeMap<u32, HashSet<String>>, b: &BTreeMap<u32, HashSet<String>>| {
+        a.iter()
+            .filter(|(_, mine)| {
+                !b.values()
+                    .any(|theirs| mine.intersection(theirs).count() * 2 >= mine.len())
+            })
+            .map(|(&col, _)| col)
+            .collect()
+    };
+    (unmatched(&old, &new), unmatched(&new, &old))
 }
 
 /// The pairs of equal lines on a shortest edit path (Myers), or `None` when
@@ -137,8 +186,15 @@ pub(super) fn blocks(
     columns: bool,
     skip: &HashSet<u32>,
 ) -> Vec<Block> {
-    let old = signatures(before, key, columns, &HashSet::new());
-    let new = signatures(after, key, columns, skip);
+    // A column inserted at the same time as a row would change every row it
+    // crosses, so rows are compared without the columns that are new or gone.
+    let (gone, added) = if columns {
+        Default::default()
+    } else {
+        unmatched_columns(before, after, key)
+    };
+    let old = signatures(before, key, columns, &HashSet::new(), &gone);
+    let new = signatures(after, key, columns, skip, &added);
     if old == new || old.is_empty() || new.is_empty() {
         return Vec::new();
     }

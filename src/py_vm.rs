@@ -639,11 +639,29 @@ impl PyVm {
     /// Compare this workbook (before) with *other* (after): values, formulas,
     /// types, formats and structure, each reported separately. Returns
     /// ``{"total": n, "counts": {...}, "changes": [...], ...}``.
-    pub(super) fn diff(&mut self, py: Python<'_>, other: &mut Self) -> PyResult<Py<PyAny>> {
-        json_to_py(
-            py,
-            &crate::analysis::diff(&mut self.inner, &mut other.inner).to_json(),
-        )
+    ///
+    /// Pass both ``before_path`` and ``after_path`` (``.xlsx``/``.xlsm`` files
+    /// the two workbooks were saved as) to also compare conditional formats,
+    /// data validation, charts, images and lost package parts.
+    /// ``package_checked`` in the result says whether that happened.
+    #[pyo3(signature = (other, before_path=None, after_path=None))]
+    pub(super) fn diff(
+        &mut self,
+        py: Python<'_>,
+        other: &mut Self,
+        before_path: Option<&str>,
+        after_path: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut report = crate::analysis::diff(&mut self.inner, &mut other.inner);
+        let checked = match (before_path, after_path) {
+            (Some(before), Some(after)) => {
+                crate::analysis::diff_packages(&mut report, before, after)
+            }
+            _ => false,
+        };
+        let mut out = report.to_json();
+        out.pop();
+        json_to_py(py, &format!("{out},\"package_checked\":{checked}}}"))
     }
 
     /// Formulas that would continue the pattern around cell (*row*, *col*),
