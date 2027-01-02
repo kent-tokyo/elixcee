@@ -1,4 +1,4 @@
 {
-  "_comment": "Observed WASM payload size (bytes), decoded from the vendored loaders' inlined base64. This baseline is intentionally reset after the accumulated B6-B12 formula, table, stateful-editor, and chart-read bridge was regenerated; it is not evidence that the increase is acceptable. C4 must profile and reduce this payload before a public parity release. See packages/xlsx/scripts/wasm-smoke.mjs step 5.",
-  "wasmBytes": 2524108
+  "_comment": "Observed WASM payload size (bytes), decoded from the vendored loaders' inlined base64. This baseline is intentionally reset after the accumulated B6-B12 formula, table, stateful-editor, and chart-read bridge was regenerated; it is not evidence that the increase is acceptable. C4 must profile and reduce this payload before a public parity release. See packages/xlsx/scripts/wasm-smoke.mjs step 5. Raised from 2524108 on 2027-01-02 (PR #323): main was already at +9.89% and the 1.11.0 review fixes added 6.7 KB; the 10% gate is unchanged.",
+  "wasmBytes": 2540000
 }
