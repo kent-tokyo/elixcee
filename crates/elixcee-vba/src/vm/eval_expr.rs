@@ -14,8 +14,20 @@ impl<X: Backend> Engine<X> {
                 None => self.eval_other_expr(expr),
             },
             Expr::BinOp { op, lhs, rhs } => {
-                let l = self.eval_expr(lhs)?;
-                let r = self.eval_expr(rhs)?;
+                let mut l = self.eval_expr(lhs)?;
+                let mut r = self.eval_expr(rhs)?;
+                if self.vba.excel_compat && matches!(op, VbaBinOp::Mul) {
+                    // `Currency * Double` is a Double.
+                    match (&l, &r) {
+                        (Variant::Currency(c), Variant::Float(_)) => {
+                            l = Variant::Float(elixcee_types::currency_to_f64(*c));
+                        }
+                        (Variant::Float(_), Variant::Currency(c)) => {
+                            r = Variant::Float(elixcee_types::currency_to_f64(*c));
+                        }
+                        _ => {}
+                    }
+                }
                 // `&` (and `+` on two strings) refuses before concatenating.
                 if let (Variant::Str(a), Variant::Str(b)) = (&l, &r)
                     && matches!(op, VbaBinOp::Concat | VbaBinOp::Add)

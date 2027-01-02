@@ -463,7 +463,11 @@ impl<X: Backend> Engine<X> {
         if !self.vba.typed_locals.is_empty()
             && let Some(ty) = self.vba.typed_locals.get(name)
         {
-            value = coerce_to_scalar_type(value, *ty, self.vba.formula_locale)?;
+            let ty = *ty;
+            value = coerce_to_scalar_type(value, ty, self.vba.formula_locale)?;
+            if self.vba.excel_compat {
+                value = compat_scalar(value, ty)?;
+            }
         }
         // Reassigning a local is the common case: reuse its key.
         if let Some(slot) = self.variables.get_mut(name) {
@@ -1162,5 +1166,19 @@ impl<X: Backend> Engine<X> {
             .cloned()
             .map(|member| (member, false))
             .ok_or_else(|| format!("Property '{:?} {}' not found", kind, name))
+    }
+}
+
+/// What Excel's typed variables hold that elixcee's 1.x defaults do not: a
+/// Single has single precision, and a Date refuses text that is not a date.
+fn compat_scalar(value: Variant, ty: ScalarType) -> Result<Variant, String> {
+    match (ty, &value) {
+        (ScalarType::Single, Variant::Float(f)) => Ok(Variant::Float(f64::from(*f as f32))),
+        (ScalarType::Date, Variant::Str(text))
+            if parse_vba_date_string(text).is_none() && text.trim().parse::<f64>().is_err() =>
+        {
+            Err("Type mismatch".into())
+        }
+        _ => Ok(value),
     }
 }

@@ -776,6 +776,10 @@ impl Vm {
         match value {
             Variant::Float(n) if currency => Variant::Currency((n * 10_000.0).round() as i64),
             Variant::Integer(n) if currency => Variant::Currency(n.saturating_mul(10_000)),
+            // A cell's number is a Double in Excel.
+            Variant::Integer(n) if self.0.vba.excel_compat && !self.0.vba.call_stack.is_empty() => {
+                Variant::Float(n as f64)
+            }
             other => other,
         }
     }

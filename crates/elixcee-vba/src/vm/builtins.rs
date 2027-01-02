@@ -71,6 +71,20 @@ impl<X: Backend> Engine<X> {
                 return Ok(Variant::Str(converted.into()));
             }
         }
+        // `TypeName(CByte(1) + CByte(2))`: the values do not carry their
+        // types, so read them off the expression.
+        if matches!(name, "typename" | "vartype")
+            && self.vba.excel_compat
+            && let [expr @ Expr::BinOp { .. }] = args
+            && let Some(ty) = self.static_numeric_type(expr)
+        {
+            self.eval_expr(expr)?;
+            return Ok(if name == "typename" {
+                Variant::Str(ty.name().into())
+            } else {
+                Variant::Integer(ty.var_type())
+            });
+        }
         if name == "typename"
             && self.vba.excel_compat
             && let [Expr::Var(var)] = args
@@ -782,7 +796,14 @@ impl<X: Backend> Engine<X> {
                 } else {
                     String::new()
                 };
-                let mut text = format_vba(v, &fmt, self.vba.formula_locale);
+                // `@` holds a character of the text, or a space, filling from
+                // the right.
+                let mut text = match v {
+                    Variant::Str(s) if !fmt.is_empty() && fmt.bytes().all(|b| b == b'@') => {
+                        format!("{s:>width$}", width = fmt.len())
+                    }
+                    _ => format_vba(v, &fmt, self.vba.formula_locale),
+                };
                 // Japanese VBA writes an era's first year as 元年.
                 if self.vba.formula_locale == formula::FormulaLocale::JaJp && fmt.contains("ggg") {
                     for era in ["明治", "大正", "昭和", "平成", "令和"] {
@@ -842,6 +863,9 @@ impl<X: Backend> Engine<X> {
                     30..=99 => y + 1900,
                     _ => y,
                 };
+                if y > 9999 || m.unsigned_abs() > 120_000 {
+                    return Err("Invalid procedure call or argument".into());
+                }
                 vba_date_variant(vba_days_from_ymd(y, m, d) as f64)
             }
             "timeserial" => {
@@ -1253,4 +1277,85 @@ fn char_slice(text: &str, start: usize, len: usize) -> &str {
     };
     let rest = &text[at(text, start)..];
     &rest[..at(rest, len)]
+}
+
+/// The numeric types an expression of literals and conversions can have,
+/// narrowest first.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+enum StaticType {
+    Byte,
+    Integer,
+    Long,
+    Single,
+    Double,
+}
+
+impl StaticType {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Byte => "Byte",
+            Self::Integer => "Integer",
+            Self::Long => "Long",
+            Self::Single => "Single",
+            Self::Double => "Double",
+        }
+    }
+
+    fn var_type(self) -> i64 {
+        match self {
+            Self::Byte => 17,
+            Self::Integer => 2,
+            Self::Long => 3,
+            Self::Single => 4,
+            Self::Double => 5,
+        }
+    }
+}
+
+impl<X: Backend> Engine<X> {
+    /// `None` when the type depends on a value.
+    fn static_numeric_type(&self, expr: &Expr) -> Option<StaticType> {
+        match expr {
+            Expr::Integer(n) if i16::try_from(*n).is_ok() => Some(StaticType::Integer),
+            Expr::Integer(n) if i32::try_from(*n).is_ok() => Some(StaticType::Long),
+            Expr::Float(_) => Some(StaticType::Double),
+            Expr::Bool(_) => Some(StaticType::Integer),
+            Expr::FuncCall { name, .. } if !self.vba.user_funcs.contains_key(name) => {
+                match name.as_str() {
+                    "cbyte" => Some(StaticType::Byte),
+                    "cint" => Some(StaticType::Integer),
+                    "clng" => Some(StaticType::Long),
+                    "csng" => Some(StaticType::Single),
+                    "cdbl" => Some(StaticType::Double),
+                    _ => None,
+                }
+            }
+            Expr::BinOp { op, lhs, rhs } => {
+                // `Empty` takes the other operand's type.
+                let empty = |side: &Expr| matches!(side, Expr::Var(name) if name == "empty");
+                // Text in `-`, `*` or `/` is read as a Double.
+                let text =
+                    matches!(lhs.as_ref(), Expr::Str(_)) || matches!(rhs.as_ref(), Expr::Str(_));
+                match op {
+                    VbaBinOp::Add | VbaBinOp::Sub if empty(lhs) => self.static_numeric_type(rhs),
+                    VbaBinOp::Add | VbaBinOp::Sub if empty(rhs) => self.static_numeric_type(lhs),
+                    VbaBinOp::Sub | VbaBinOp::Mul | VbaBinOp::Div if text => {
+                        Some(StaticType::Double)
+                    }
+                    VbaBinOp::Div => {
+                        self.static_numeric_type(lhs)?;
+                        self.static_numeric_type(rhs)?;
+                        Some(StaticType::Double)
+                    }
+                    VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul => {
+                        let a = self.static_numeric_type(lhs)?;
+                        let b = self.static_numeric_type(rhs)?;
+                        Some(if a > b { a } else { b })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
 }

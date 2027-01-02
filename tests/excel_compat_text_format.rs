@@ -42,3 +42,45 @@ End Sub
     assert_eq!(vm.get_cell(2, 1), Variant::Float(180000.0));
     assert_eq!(vm.get_cell(3, 1), Variant::Integer(15));
 }
+
+#[test]
+fn enums_record_arrays_and_copy_fill() {
+    let program = elixcee::parser::parse(
+        r#"
+Private Enum State
+    Opened = 1
+    Paid
+    Voided = 10
+    After
+End Enum
+Private Type Row
+    Q As Long
+End Type
+Sub S()
+    Dim items(1 To 2) As Row
+    items(1).Q = 2
+    items(2) = items(1)
+    Range("A1").Value = Paid * 100 + After + items(2).Q
+    Range("B1").Value = 7
+    Range("B1").Copy Range("C1:C3")
+    Dim outer As New Collection, inner As New Collection
+    inner.Add 1
+    outer.Add inner
+    Range("D1").Value = outer(1).Count
+    Range("E1").Value = TypeName(CByte(1) + CByte(2))
+    Range("F1").Value = "Jan 31, 2027"
+    Range("G1").Value = Format("ab", "@@@@")
+End Sub
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.set_excel_compat(true);
+    vm.run_sub(&program, "S").unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(213));
+    assert_eq!(vm.get_cell(3, 3), Variant::Integer(7));
+    assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+    assert_eq!(vm.get_cell(1, 5), Variant::Str("Byte".into()));
+    assert_eq!(vm.get_cell(1, 6), Variant::Date(46418));
+    assert_eq!(vm.get_cell(1, 7), Variant::Str("  ab".into()));
+}

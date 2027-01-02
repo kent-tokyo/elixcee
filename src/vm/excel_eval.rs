@@ -22,6 +22,9 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeRead: invalid address '{}'", addr))?;
+                if self.0.vba.excel_compat && (r1 == 0 || c1 == 0) {
+                    return Err(format!("RangeRead: invalid address '{}'", addr));
+                }
                 let active = self.0.active_sheet.clone();
                 self.settle_formulas_in(
                     &active,

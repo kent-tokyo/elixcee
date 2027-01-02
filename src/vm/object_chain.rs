@@ -672,6 +672,11 @@ impl Vm {
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
             // `c.Item(1).Name`: an object held by a Collection.
             ObjectRef::Class(id) if args.is_empty() => self.class_member_value(id, member),
+            // `c(1).Count` on a Collection inside a Collection.
+            ObjectRef::Collection(id) if member == "count" => {
+                let items = &self.0.vba.collections.get(&id).ok_or(OBJECT_NOT_SET)?.items;
+                Ok(Variant::Integer(items.len() as i64))
+            }
             _ => Err(format!("Object property '{}' is not implemented", member)),
         }
     }
