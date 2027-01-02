@@ -167,6 +167,10 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 
 ## 開発
 
+Rustクレート、CLI、MCPサーバー、Python拡張、WASMモジュールはpure Rustです。
+C/C++ライブラリのビルドも同梱もなく、そうした依存はCIで拒否します。
+[詳細と例外](docs/xlsx-architecture.md#pure-rust)
+
 現在の優先事項とリリース条件は[ロードマップ](ROADMAP.md)を参照してください。
 未リリースの変更は[CHANGELOG.md](CHANGELOG.md)にあります。
 

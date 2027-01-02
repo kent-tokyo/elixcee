@@ -12,6 +12,28 @@ containers and PyO3 is optional for the Python feature. XML parsing and the VBA
 parser are hand-written. This keeps the CLI, Python extension, and WASM build
 on the same Rust core for native operations. The JS facade has its own API and writer boundaries.
 
+## Pure Rust
+
+The Rust crates, CLI, MCP server, Python extension and WASM module, with every
+feature on, compile and bundle no C, C++ or assembly library: Deflate is
+`zlib-rs`, decryption uses the RustCrypto crates, and the XML, `.xls`, `.xlsb`
+and VBA readers are in this repository. As with any Rust program, the standard
+library still calls the operating system's own C library, and the Python
+extension calls the Python interpreter that loads it. `cargo deny check` in CI
+enforces this: `deny.toml` rejects crates such as `cc`, `cmake`, `bindgen` and
+`pkg-config` for all features and dev-dependencies.
+
+Outside that boundary:
+
+- The Python package includes API layers written in Python (`elixcee.openpyxl`,
+  `.pandas`, `.csv`, `.jsonl`, `.parquet`). Parquet needs the optional
+  `pyarrow`, which is C++.
+- `@elixcee/xlsx` reads through Rust/WASM, but writes and formats numbers in
+  JavaScript (its own writer and the `ssf` package). In Node, Deflate is
+  Node's zlib.
+- The fuzz targets (libFuzzer) and the cross-library benchmarks build C or C++.
+  They are separate workspaces and are never shipped.
+
 ## Data flow
 
 Native: workbook → Rust reader → VM/workbook model → Rust writer → file.

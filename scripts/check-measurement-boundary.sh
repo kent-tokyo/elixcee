@@ -8,7 +8,7 @@ if ! grep -Fq '"compat/benchmarks/"' "$manifest"; then
 fi
 for path in \
   examples/bench_workbook.rs \
-  src/bin/measure_formula_dirty.rs \
+  examples/measure_formula_dirty.rs \
   src/bin/measure_reader_inprocess.rs \
   src/bin/measure_reader_vm_load.rs \
   src/bin/measure_reader_write_inprocess.rs; do

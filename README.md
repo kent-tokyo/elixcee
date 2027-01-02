@@ -300,6 +300,10 @@ Details and known gaps: [docs/european.md](docs/european.md).
 
 ## Development
 
+The Rust crates, CLI, MCP server, Python extension and WASM module are pure
+Rust: they build and bundle no C or C++ libraries, and CI rejects dependencies
+that do. [Details and exceptions](docs/xlsx-architecture.md#pure-rust).
+
 See the [roadmap](ROADMAP.md) for current priorities and release gates.
 Unreleased changes are listed in [CHANGELOG.md](CHANGELOG.md).
 

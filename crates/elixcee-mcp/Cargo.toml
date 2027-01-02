@@ -16,7 +16,7 @@ name = "elixcee-mcp"
 path = "src/main.rs"
 
 [features]
-# Also open legacy .xls workbooks (through calamine). .xlsb needs no feature.
+# Also open legacy .xls workbooks (natively, decoding its text with encoding_rs). .xlsb needs no feature.
 legacy-formats = ["elixcee/legacy-formats"]
 
 [dependencies]

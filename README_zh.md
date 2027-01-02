@@ -164,6 +164,10 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 
 ## 开发
 
+Rust crate、CLI、MCP 服务器、Python 扩展和 WASM 模块均为纯 Rust：
+不编译也不捆绑任何 C/C++ 库，CI 会拒绝此类依赖。
+[详情与例外](docs/xlsx-architecture.md#pure-rust)
+
 当前优先事项和发布条件见[路线图](ROADMAP.md)。未发布变更见[CHANGELOG.md](CHANGELOG.md)。
 
 License: [MIT](docs/licensing.md)。另请参阅 [third-party notices](THIRD_PARTY_NOTICES.md)。
