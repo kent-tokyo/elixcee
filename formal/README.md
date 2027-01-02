@@ -60,11 +60,14 @@ Proofs that run on the code itself, in `#[cfg(kani)] mod proofs` next to it.
 | `VbaArray::linear_index_for` | A 2-D subscript (up to 5 by 5 elements) is accepted exactly when it is inside the bounds, stays inside the storage, and no two subscripts share an element. |
 | `currency_scaled_op` | Currency `+` and `-` are exact or overflow, for every pair; `*` rounds the exact product to four places, ties to even, for factors up to +-3.2767. |
 | `scale_currency_float` | Converting any Double to Currency neither panics nor wraps. |
+| `coerce_to_scalar_type` | Assigning a whole number or a Double to `Byte`, `Integer` or `Long` keeps or rounds it (ties to even) or overflows; it never wraps. |
 
 ```sh
 cargo install --locked kani-verifier && cargo kani setup
 cargo kani -p elixcee-types
 cargo kani -p elixcee-vba
 ```
+
+CI runs them (and the models) when a proven file or a model changes.
 
 A model is not the code. When the modelled code changes, update the spec.

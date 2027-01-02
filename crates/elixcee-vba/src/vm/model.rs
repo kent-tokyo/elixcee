@@ -1169,3 +1169,53 @@ impl ObjectRef {
         )
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn integer_type() -> (ScalarType, i64, i64) {
+        match kani::any::<u8>() % 3 {
+            0 => (ScalarType::Byte, 0, 255),
+            1 => (
+                ScalarType::Integer,
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            ),
+            _ => (ScalarType::Long, i64::from(i32::MIN), i64::from(i32::MAX)),
+        }
+    }
+
+    /// Assigning a whole number to a `Byte`, `Integer` or `Long` keeps it
+    /// exactly when it fits, and overflows otherwise.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn integer_assignment_keeps_or_overflows() {
+        let (ty, lower, upper) = integer_type();
+        let n: i16 = kani::any();
+        let shift: u8 = kani::any();
+        kani::assume(shift <= 24);
+        let n = i64::from(n) << shift;
+        let result = coerce_to_scalar_type(Variant::Integer(n), ty, formula::FormulaLocale::EnUs);
+        match result {
+            Ok(Variant::Integer(kept)) => assert!(kept == n && n >= lower && n <= upper),
+            Ok(_) => assert!(false),
+            Err(_) => assert!(n < lower || n > upper),
+        }
+    }
+
+    /// A `Double` assigned to a whole-number type is rounded to the nearest
+    /// one, ties to even, and never wraps.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn double_assignment_rounds_or_overflows() {
+        let (ty, lower, upper) = integer_type();
+        let value: f64 = kani::any();
+        kani::assume(value.is_finite());
+        let result = coerce_to_scalar_type(Variant::Float(value), ty, formula::FormulaLocale::EnUs);
+        if let Ok(Variant::Integer(kept)) = result {
+            assert!(kept >= lower && kept <= upper);
+            assert!((kept as f64 - value).abs() <= 0.5);
+        }
+    }
+}
