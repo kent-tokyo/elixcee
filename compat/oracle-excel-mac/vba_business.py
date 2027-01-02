@@ -25,13 +25,6 @@ KNOWN = {
     "sum_dictionary": "Excel for Mac has no Scripting.Dictionary (error 429)",
     "sum_dictionary_textcompare": "Excel for Mac has no Scripting.Dictionary (error 429)",
 }
-# From business-cases-2.json, still different in both modes.
-KNOWN |= {
-    "type_typename3": "CInt and CSng report Long and Double",
-    "decl_08_date": "a variable declared As Date reports its number type",
-    "coll_nested": "an item of a nested Collection cannot be read directly",
-    "rng_for_each_rows": "For Each over .Rows visits cells",
-}
 # Differ only with the defaults, which stay as they are until 2.0.
 DEFAULT_ONLY = {
     "cur_to_cell": "cells do not keep the Currency type",

@@ -199,6 +199,12 @@ pub(super) fn func_column(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         None => Ok(Variant::Integer(caller_cell().1 as i64)),
         Some(FormulaExpr::CellRef { col, .. }) => Ok(Variant::Integer(*col as i64)),
         Some(FormulaExpr::Range { c1, .. }) => Ok(Variant::Integer(*c1 as i64)),
+        Some(FormulaExpr::FuncCall { name, args }) if name == "INDIRECT" => {
+            Ok(match super::lambda::indirect_target(args, cells)? {
+                Some((((_, c1), (_, c2)), _)) => Variant::Integer(i64::from(c1.min(c2))),
+                None => Variant::Error(ExcelError::Ref),
+            })
+        }
         Some(other) => {
             evaluate(other, cells)?;
             Ok(Variant::Integer(1))
@@ -703,7 +709,16 @@ pub(super) fn func_cell(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         (1u32, 1u32)
     };
 
-    Ok(match info.as_str() {
+    // Excel in French or German takes its own names for these, and saves the
+    // formula with them.
+    let info = match info.as_str() {
+        "adresse" => "address",
+        "colonne" | "spalte" => "col",
+        "ligne" | "zeile" => "row",
+        "contenu" | "inhalt" => "contents",
+        other => other,
+    };
+    Ok(match info {
         "address" => Variant::Str(format!("${}${}", col_to_letter(col), row).into()),
         "col" => Variant::Integer(col as i64),
         "row" => Variant::Integer(row as i64),
@@ -719,7 +734,7 @@ pub(super) fn func_cell(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         "filename" | "prefix" | "format" => Variant::Str(String::new().into()),
         "protect" | "parentheses" | "color" => Variant::Integer(0),
         "width" => Variant::Integer(8),
-        _ => Variant::Integer(0),
+        _ => Variant::Error(ExcelError::Value),
     })
 }
 

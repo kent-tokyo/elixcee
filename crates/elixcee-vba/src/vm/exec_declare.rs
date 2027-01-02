@@ -229,6 +229,11 @@ impl<X: Backend> Engine<X> {
                         self.vba.current_module_scope.as_deref(),
                     );
                     self.variables.insert(var.clone(), record);
+                } else if scalar_type(type_name) == Some(ScalarType::Date) {
+                    // Only the declared type is recorded: the variable starts
+                    // out Empty, like an untyped one.
+                    self.vba.typed_locals.insert(var.clone(), ScalarType::Date);
+                    self.variables.entry(var.clone()).or_insert(Variant::Empty);
                 } else if let Some(ty) = scalar_type(type_name) {
                     if self.vba.typed_locals.insert(var.clone(), ty).is_none() {
                         self.variables

@@ -187,15 +187,15 @@
 =IMABS("1.5e2+2i") => 150.013332741
 =IMREAL("1.5e2+2i")&"|"&IMAGINARY("1.5e2+2i") => 150|2
 =IMABS("x") => ERR IMABS: invalid complex real part
-=IMREAL("x")&"|"&IMAGINARY("x") => ERR IMREAL: invalid complex real part
+=IMREAL("x")&"|"&IMAGINARY("x") => #NUM!
 =IMABS("1+2k") => ERR IMABS: invalid complex real part
-=IMREAL("1+2k")&"|"&IMAGINARY("1+2k") => ERR IMREAL: invalid complex real part
+=IMREAL("1+2k")&"|"&IMAGINARY("1+2k") => #NUM!
 =IMABS("") => ERR IMABS: complex value is empty
-=IMREAL("")&"|"&IMAGINARY("") => ERR IMREAL: complex value is empty
+=IMREAL("")&"|"&IMAGINARY("") => #NUM!
 =IMABS("+") => ERR IMABS: invalid complex real part
-=IMREAL("+")&"|"&IMAGINARY("+") => ERR IMREAL: invalid complex real part
+=IMREAL("+")&"|"&IMAGINARY("+") => #NUM!
 =IMABS("-") => ERR IMABS: invalid complex real part
-=IMREAL("-")&"|"&IMAGINARY("-") => ERR IMREAL: invalid complex real part
+=IMREAL("-")&"|"&IMAGINARY("-") => #NUM!
 =FILTERXML("<a><b>1</b><b>2</b></a>","//b") => 1,2
 =FILTERXML("<a><b x=""7"">1</b></a>","//b/@x") => 7
 =FILTERXML("<?xml version=""1.0""?><!-- c --><a><b>1</b></a>","/a/b") => 1

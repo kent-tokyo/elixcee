@@ -166,8 +166,13 @@ pub(super) fn func_address(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let addr = match args.get(4) {
         Some(sheet) => {
             let sheet = to_str(&evaluate(sheet, cells)?);
-            let plain = sheet.chars().all(|c| c.is_alphanumeric() || c == '_')
-                && !sheet.starts_with(|c: char| c.is_ascii_digit());
+            // `[Book]Sheet` needs quotes only if the sheet name does.
+            let name = sheet
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .map_or(sheet.as_str(), |(_, name)| name);
+            let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !name.starts_with(|c: char| c.is_ascii_digit());
             if plain {
                 format!("{sheet}!{addr}")
             } else {
@@ -605,7 +610,13 @@ pub(super) fn line_arg(mut values: Vec<Variant>) -> Variant {
 
 // ── INDIRECT ──────────────────────────────────────────────────────────────────
 
-pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+/// What an INDIRECT call refers to: its corners, and the row offset of the
+/// sheet during a workbook recalculation. `None` for text that is not a
+/// reference.
+pub(super) fn indirect_target(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+) -> Result<Option<(Corners, u32)>, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("INDIRECT requires 1 or 2 arguments".into());
     }
@@ -625,7 +636,7 @@ pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         parse_r1c1_range(addr.trim())
     };
     let Some(((r1, c1), (r2, c2))) = reference else {
-        return Ok(Variant::Error(ExcelError::Ref));
+        return Ok(None);
     };
     // Inside a workbook recalculation every sheet sits at a row offset; an
     // unqualified reference means the formula's own sheet.
@@ -639,6 +650,15 @@ pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         }
     });
     let Some(offset) = offset else {
+        return Ok(None);
+    };
+    Ok(Some((((r1, c1), (r2, c2)), offset)))
+}
+
+pub(super) type Corners = ((u32, u32), (u32, u32));
+
+pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    let Some((((r1, c1), (r2, c2)), offset)) = indirect_target(args, cells)? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
     let mut values = Vec::new();

@@ -54,6 +54,7 @@ enum Tok {
     Percent,
     Exp {
         plus: bool,
+        lower: bool,
     },
     Slash,
     At,
@@ -275,6 +276,12 @@ impl NumberFormat {
 
     /// Returns `None` if a date/time section gets an out-of-range serial.
     pub fn number(&self, n: f64) -> Option<String> {
+        if let [only] = self.0.as_slice()
+            && let Some((op, limit)) = &only.cond
+            && !compare(n, op, *limit)
+        {
+            return Some(general(n));
+        }
         let (section, value, show_minus) = choose_section(&self.0, n);
         if is_date_time(&section.toks) {
             let serial = if show_minus { -value } else { value };
@@ -534,6 +541,7 @@ fn parse_section(src: &str, language: FormulaLocale) -> Option<Section> {
             'E' | 'e' if matches!(chars.get(i + 1), Some('+') | Some('-')) => {
                 toks.push(Tok::Exp {
                     plus: chars[i + 1] == '+',
+                    lower: c == 'e',
                 });
                 i += 2;
             }
@@ -937,8 +945,10 @@ fn render_number(toks: &[Tok], value: f64) -> String {
         }
         _ => toks,
     };
+    let scientific = toks.iter().any(|t| matches!(t, Tok::Exp { .. }));
     let percents = toks.iter().filter(|t| **t == Tok::Percent).count();
-    for _ in 0..percents {
+    // `%` in a scientific format is only printed.
+    for _ in 0..if scientific { 0 } else { percents } {
         value *= 100.0;
     }
     if let Some(exp_at) = toks.iter().position(|t| matches!(t, Tok::Exp { .. })) {
@@ -1067,7 +1077,8 @@ fn group_thousands(run: &str) -> String {
     let lead = run.len() - run.trim_start().len();
     let digits = &run[lead..];
     let n = digits.chars().count();
-    let mut out = " ".repeat(lead);
+    // A `?` that stays blank takes the room of its comma too.
+    let mut out = " ".repeat(lead + (lead + n).saturating_sub(1) / 3 - n.saturating_sub(1) / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
@@ -1078,9 +1089,17 @@ fn group_thousands(run: &str) -> String {
 }
 
 fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
-    let mant_toks = &toks[..exp_at];
+    // A comma in the mantissa is not a thousands separator.
+    let mant_toks: Vec<Tok> = toks[..exp_at]
+        .iter()
+        .filter(|t| **t != Tok::Comma)
+        .cloned()
+        .collect();
+    let mant_toks = mant_toks.as_slice();
     let exp_toks = &toks[exp_at + 1..];
-    let plus = matches!(toks[exp_at], Tok::Exp { plus: true });
+    let Tok::Exp { plus, lower } = toks[exp_at] else {
+        unreachable!("the caller found an exponent here")
+    };
     let is_digit = |t: &Tok| matches!(t, Tok::Zero | Tok::Hash | Tok::Question);
     let point = mant_toks.iter().position(|t| *t == Tok::Point);
     let int_places = mant_toks[..point.unwrap_or(mant_toks.len())]
@@ -1117,27 +1136,55 @@ fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
     } else {
         ""
     };
-    format!(
-        "{mant_text}E{sign}{:0width$}",
+    // Literals between `E` and the exponent digits stay before its sign.
+    let first_digit = exp_toks.iter().position(is_digit).unwrap_or(exp_toks.len());
+    let last_digit = exp_toks
+        .iter()
+        .rposition(is_digit)
+        .map_or(first_digit, |i| i + 1);
+    let mut out = mant_text;
+    out.push(if lower { 'e' } else { 'E' });
+    for t in &exp_toks[..first_digit] {
+        push_literal(&mut out, t);
+    }
+    out.push_str(&format!(
+        "{sign}{:0width$}",
         exponent.abs(),
         width = exp_digits
-    )
+    ));
+    for t in &exp_toks[last_digit..] {
+        push_literal(&mut out, t);
+    }
+    out
 }
 
 fn render_fraction(toks: &[Tok], slash: usize, value: f64) -> String {
     let is_digit = |t: &Tok| matches!(t, Tok::Zero | Tok::Hash | Tok::Question);
-    let denom_toks = &toks[slash + 1..];
+    let after = &toks[slash + 1..];
     // A literal denominator ("# ?/8") fixes it; otherwise its placeholder
     // count bounds it (?/? -> up to 9, ??/?? -> up to 99).
-    let fixed: Option<u64> = denom_toks.iter().find_map(|t| match t {
+    let fixed_at = after
+        .iter()
+        .position(|t| matches!(t, Tok::Lit(s) if s.trim().parse::<u64>().is_ok()));
+    let fixed: Option<u64> = fixed_at.and_then(|i| match &after[i] {
         Tok::Lit(s) => s.trim().parse().ok(),
         _ => None,
     });
-    let denom_places = denom_toks.iter().filter(|t| is_digit(t)).count().max(1);
-    // Whole part exists when there's a placeholder group separated from the
-    // numerator by a literal (space).
+    // The denominator: literals before it, its digits, and what follows.
+    let den_start = after.iter().position(is_digit).or(fixed_at).unwrap_or(0);
+    let den_end = match fixed_at {
+        Some(i) => i + 1,
+        None => after
+            .iter()
+            .rposition(is_digit)
+            .map_or(den_start, |i| i + 1),
+    };
+    let denom_places = after.iter().filter(|t| is_digit(t)).count().max(1);
+    // The numerator is the last run of placeholders before the slash; a
+    // whole part is any placeholder before it.
     let before = &toks[..slash];
-    let num_start = before
+    let num_end = before.iter().rposition(is_digit).map_or(0, |p| p + 1);
+    let num_start = before[..num_end]
         .iter()
         .rposition(|t| !is_digit(t))
         .map_or(0, |p| p + 1);
@@ -1148,37 +1195,68 @@ fn render_fraction(toks: &[Tok], slash: usize, value: f64) -> String {
         Some(d) => ((frac * d as f64).round() as u64, d),
         None => best_fraction(frac, 10u64.pow(denom_places as u32) - 1),
     };
-    let (whole, num) = if num == den && den > 0 {
+    let (whole, num) = if has_whole && num == den && den > 0 {
         (whole + 1.0, 0)
     } else {
         (whole, num)
     };
-    let mut out = String::new();
-    if has_whole {
-        out.push_str(&format!("{}", whole as i64));
-        for t in &before[..num_start] {
-            if !is_digit(t) {
-                push_literal(&mut out, t);
-            }
-        }
-    }
+
     // `?` placeholders keep their width, so that fractions line up.
     let question = |toks: &[Tok]| toks.iter().filter(|t| **t == Tok::Question).count();
-    let numerator_width = question(&before[num_start..]);
-    let denominator_width = question(denom_toks);
-    if has_whole && num == 0 {
-        if denominator_width == 0 {
-            return out.trim_end().to_string();
+    let numerator_width = question(&before[num_start..num_end]);
+    let denominator_width = question(after);
+    let mut fraction = format!("{num:>numerator_width$}");
+    for t in &before[num_end..] {
+        push_literal(&mut fraction, t);
+    }
+    fraction.push('/');
+    for t in &after[..den_start] {
+        push_literal(&mut fraction, t);
+    }
+    fraction.push_str(&format!("{den:<denominator_width$}"));
+
+    let mut out = String::new();
+    if has_whole {
+        let mut prefix = before[..num_start].to_vec();
+        // A zero with no fraction to show is still written.
+        if whole == 0.0
+            && num == 0
+            && let Some(last) = prefix.iter().rposition(is_digit)
+        {
+            prefix[last] = Tok::Zero;
         }
-        out.push_str(&" ".repeat(numerator_width + 1 + denominator_width));
-        return out;
+        // With no whole part to show, only blank space separates it from
+        // the fraction: a printed separator goes.
+        if whole == 0.0
+            && num != 0
+            && prefix.contains(&Tok::Hash)
+            && let Some(last) = prefix.iter().rposition(is_digit)
+        {
+            let space = prefix
+                .split_off(last + 1)
+                .into_iter()
+                .filter(|t| matches!(t, Tok::Lit(s) if s.trim().is_empty()));
+            prefix.extend(space);
+        }
+        // A whole number alone has nothing to be separated from.
+        if num == 0 && denominator_width == 0 && numerator_width == 0 {
+            let last = prefix.iter().rposition(is_digit).map_or(0, |i| i + 1);
+            prefix.truncate(last);
+        }
+        out = render_number(&prefix, whole);
     }
-    if has_whole && whole == 0.0 && before[..num_start].contains(&Tok::Hash) {
-        out.remove(0);
+    if has_whole && num == 0 {
+        if denominator_width == 0 && numerator_width == 0 {
+            out.truncate(out.trim_end().len());
+        } else {
+            out.push_str(&" ".repeat(fraction.chars().count()));
+        }
+    } else {
+        out.push_str(&fraction);
     }
-    out.push_str(&format!(
-        "{num:>numerator_width$}/{den:<denominator_width$}"
-    ));
+    for t in &after[den_end..] {
+        push_literal(&mut out, t);
+    }
     out
 }
 
@@ -1525,7 +1603,8 @@ mod tests {
             assert_eq!(format_number(*n, code), *want, "{n} with {code:?}");
         }
         assert_eq!(format_number(1234.5, "0.0E+00"), "1.2E+03");
-        assert_eq!(format_number(0.000123, "0.00e-00"), "1.23E-04");
+        // A lower-case `e` in the code stays lower-case.
+        assert_eq!(format_number(0.000123, "0.00e-00"), "1.23e-04");
     }
 
     /// Every European locale tag against what Excel for Mac 16.108 showed

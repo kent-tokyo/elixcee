@@ -643,7 +643,8 @@ pub fn normalize_optional_args(
 }
 
 /// A declared scalar type whose values are converted on every assignment.
-/// `Date` and `Variant` are not converted.
+/// `Date` and `Variant` are not converted (`Date` is recorded so that
+/// `TypeName` can report it in the Excel-compatible mode).
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
@@ -656,6 +657,7 @@ pub enum ScalarType {
     Currency,
     Boolean,
     Str,
+    Date,
 }
 
 #[doc(hidden)]
@@ -671,6 +673,7 @@ pub fn scalar_type(name: &str) -> Option<ScalarType> {
         ("currency", Currency),
         ("boolean", Boolean),
         ("string", Str),
+        ("date", Date),
     ]
     .into_iter()
     .find(|(n, _)| name.eq_ignore_ascii_case(n))
@@ -694,6 +697,7 @@ pub fn coerce_to_scalar_type(
             Ok(value)
         }
         (Variant::Float(_), ScalarType::Double) | (Variant::Str(_), ScalarType::Str) => Ok(value),
+        (_, ScalarType::Date) => Ok(value),
         _ => convert_to_scalar_type(value, ty, locale),
     }
 }
@@ -712,6 +716,7 @@ fn convert_to_scalar_type(
     }
     let (lower, upper) = match ty {
         ScalarType::Str => return Ok(Variant::Str(vba_to_str(&value).into())),
+        ScalarType::Date => return Ok(value),
         ScalarType::Currency => return coerce_currency(&value, locale),
         ScalarType::Boolean => {
             return match &value {
