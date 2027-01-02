@@ -520,3 +520,21 @@ pub(super) fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 
     Ok(not_found.unwrap_or(Variant::Error(ExcelError::NA)))
 }
+
+#[cfg(test)]
+mod date_model_tests {
+    use super::*;
+
+    #[test]
+    fn date_serials_match_the_lean_model() {
+        let mut rows = 0;
+        for line in include_str!("../date_table.tsv").lines() {
+            let f: Vec<i64> = line.split('\t').map(|n| n.parse().unwrap()).collect();
+            let (serial, y, m, d) = (f[0], f[1] as i32, f[2] as u32, f[3] as u32);
+            assert_eq!(serial_to_ymd(serial), (y, m, d), "serial {serial}");
+            assert_eq!(date_to_serial(y, m, d), serial, "{y}-{m}-{d}");
+            rows += 1;
+        }
+        assert_eq!(rows, 3800);
+    }
+}

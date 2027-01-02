@@ -8,6 +8,7 @@ on:
       - 'formal/**'
       - 'src/**/*_table.tsv'
       - 'crates/elixcee-types/src/lib.rs'
+      - 'src/formula/eval/reference.rs'
       - 'crates/elixcee-vba/src/vm/vba_values.rs'
       - 'crates/elixcee-vba/src/vm/model.rs'
       - '.github/workflows/formal.yml'
@@ -51,7 +52,7 @@ jobs:
       - name: Check proofs and the expected-value tables
         working-directory: formal/lean
         run: |
-          for model in Shift:formula/shift XString:xstring Rect:vm/rect; do
+          for model in Shift:formula/shift XString:xstring Rect:vm/rect Date:formula/date; do
             lean -DwarningAsError=true "${model%:*}.lean"
             lean --run "${model%:*}.lean" | diff - "../../src/${model#*:}_table.tsv"
           done

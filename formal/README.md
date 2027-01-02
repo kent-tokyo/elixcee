@@ -10,6 +10,7 @@ They are development tools only and are not part of any package.
 | `Shift.lean` | `src/formula/rewrite.rs` | Inserting and deleting lines keeps surviving cells in order, nothing passes the end of the sheet, deleting an insert restores every reference, and a range covers exactly its surviving cells. |
 | `XString.lean` | `src/xml_util.rs`, `src/reader/sheet.rs` | Any text written with `_xHHHH_` escapes reads back unchanged. |
 | `Rect.lean` | `src/vm/range_rules.rs` | Cutting rectangles out of a range leaves exactly the other cells, none twice. |
+| `Date.lean` | `serial_to_ymd` (`crates/elixcee-types`), `date_to_serial` (`src/formula/eval/reference.rs`) | Every serial number from 1 reads as a real date (60 as Excel's 1900-02-29) and converts back to itself. |
 
 ```sh
 cd formal/lean
@@ -17,6 +18,7 @@ lean Shift.lean                                            # check the proofs
 lean --run Shift.lean > ../../src/formula/shift_table.tsv  # expected values
 lean --run XString.lean > ../../src/xstring_table.tsv
 lean --run Rect.lean > ../../src/vm/rect_table.tsv
+lean --run Date.lean > ../../src/formula/date_table.tsv
 ```
 
 The proofs are about the models. A Rust test for each
